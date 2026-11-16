@@ -11,6 +11,8 @@ mod expressions;
 mod ifs;
 mod loops;
 
+use std::cell::Cell;
+
 pub use expressions::unwarp_expressions;
 pub use ifs::unwarp_ifs;
 pub use loops::{fix_loops, unwarp_loops};
@@ -34,53 +36,119 @@ pub enum Recovery {
     /// Stop at the first region that cannot be structured and report it.
     #[default]
     Off,
-    /// Point the region out and keep going.
+    /// Carry on with a function that cannot be structured.
     ///
     /// The region is written as straight line code and the node it starts at is
-    /// marked, so that the writer can say so. What is recovered this way is
-    /// usually right but not always: a branch that could not be told apart
-    /// loses the arm that was not taken.
+    /// marked. What is recovered is usually right but not always: a branch that
+    /// could not be told apart loses the arm that was not taken. Since that is
+    /// not a guarantee, such a function is also opened with a call that raises;
+    /// see [`unwarp`].
     On,
+}
+
+/// A [`Recovery`] together with the record of whether a region was given up on.
+///
+/// The record cannot live on the nodes: a block a pass gave up on is merged into
+/// its predecessor or packed into an expression by a later pass, and the mark
+/// goes with it.
+#[derive(Debug)]
+pub struct RecoveryState {
+    mode: Recovery,
+    gave_up: Cell<bool>,
+}
+
+impl RecoveryState {
+    fn new(mode: Recovery) -> Self {
+        RecoveryState {
+            mode,
+            gave_up: Cell::new(false),
+        }
+    }
+
+    /// Whether a region the pass cannot read is written as straight line code
+    /// rather than reported.
+    fn is_on(&self) -> bool {
+        self.mode == Recovery::On
+    }
+
+    /// Records that a region was left as straight line code.
+    fn report(&self) {
+        self.gave_up.set(true);
+    }
+
+    fn gave_up(&self) -> bool {
+        self.gave_up.get()
+    }
+}
+
+/// What an [`unwarp`] had to give up on, if anything.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unwarped {
+    /// A region inside the function could not be structured.
+    ///
+    /// The region was written as the statements it holds, which may be wrong
+    /// but is still source.
+    pub region_gave_up: bool,
+    /// A pass was abandoned part way through.
+    ///
+    /// The tree was left with some statement lists converted and others not,
+    /// which is not a shape that is guaranteed to parse.
+    pub step_abandoned: bool,
+}
+
+impl Unwarped {
+    /// Whether anything at all was given up on.
+    pub fn any(self) -> bool {
+        self.region_gave_up || self.step_abandoned
+    }
 }
 
 /// Rebuilds structured control flow for one function definition.
 ///
 /// Only the statement lists that belong to this function are rewritten; the
 /// functions nested inside it are left for their own call.
-pub fn unwarp<'a>(alloc: &'a Allocator, function: ArenaNode<'a>, recovery: Recovery) -> Result<()> {
-    recoverable(recovery, || {
+///
+/// Under [`Recovery::On`] a function the passes gave up on is opened with a
+/// call that raises; what was recovered is kept after it.
+pub fn unwarp<'a>(
+    alloc: &'a Allocator,
+    function: ArenaNode<'a>,
+    recovery: Recovery,
+) -> Result<Unwarped> {
+    let mut abandoned = false;
+    let state = RecoveryState::new(recovery);
+
+    recoverable(&state, &mut abandoned, || {
         run_step(alloc, function, |blocks| fix_loops(alloc, blocks, false))
     })?;
-    recoverable(recovery, || {
+    recoverable(&state, &mut abandoned, || {
         run_step(alloc, function, |blocks| fix_loops(alloc, blocks, true))
     })?;
 
     // Under some conditions unwarping expressions makes new assignments become
     // expressions themselves; running it twice saves the bookkeeping that would
     // otherwise be needed to notice.
-    recoverable(recovery, || {
+    recoverable(&state, &mut abandoned, || {
         run_step(alloc, function, |blocks| {
-            unwarp_expressions(alloc, blocks, recovery)
+            unwarp_expressions(alloc, blocks, &state)
         })
     })?;
-    recoverable(recovery, || {
+    recoverable(&state, &mut abandoned, || {
         run_step(alloc, function, |blocks| {
-            unwarp_expressions(alloc, blocks, recovery)
+            unwarp_expressions(alloc, blocks, &state)
         })
     })?;
 
-    recoverable(recovery, || {
+    recoverable(&state, &mut abandoned, || {
         run_step(alloc, function, |blocks| unwarp_loops(alloc, blocks, false))
     })?;
-    recoverable(recovery, || {
+    recoverable(&state, &mut abandoned, || {
         run_step(alloc, function, |blocks| unwarp_loops(alloc, blocks, true))
     })?;
-    recoverable(recovery, || {
-        run_step(alloc, function, |blocks| {
-            unwarp_ifs(alloc, blocks, recovery)
-        })
+    recoverable(&state, &mut abandoned, || {
+        run_step(alloc, function, |blocks| unwarp_ifs(alloc, blocks, &state))
     })?;
-    recoverable(recovery, || {
+    recoverable(&state, &mut abandoned, || {
         run_step(alloc, function, |blocks| cleanup_ast(alloc, blocks))
     })?;
 
@@ -94,17 +162,51 @@ pub fn unwarp<'a>(alloc: &'a Allocator, function: ArenaNode<'a>, recovery: Recov
     // argument can be written as method calls.
     slotworks::simplify_ast(alloc, function, &mut |_| {});
 
-    Ok(())
+    let unwarped = Unwarped {
+        region_gave_up: state.gave_up(),
+        step_abandoned: abandoned,
+    };
+
+    // Only here is the statement list final: `glue_flows` replaces it wholesale,
+    // so a call inserted any earlier would be thrown away with it.
+    if unwarped.any() {
+        report_incomplete(alloc, function);
+    }
+
+    Ok(unwarped)
+}
+
+/// Opens a function with a call that raises, keeping what was recovered.
+fn report_incomplete<'a>(alloc: &'a Allocator, function: ArenaNode<'a>) {
+    function.mark_failure();
+
+    let call = super::helpers::new_error_call(alloc, super::helpers::INCOMPLETE_MESSAGE);
+
+    if let Node::FunctionDefinition(inner) = &mut *function.borrow_mut() {
+        let mut statements = inner.statements.list_contents();
+        statements.insert(0, call);
+        inner
+            .statements
+            .borrow_mut()
+            .list_set_contents(alloc, statements);
+    }
 }
 
 /// Runs a step, recording the failure instead of reporting it when recovering.
-fn recoverable(recovery: Recovery, step: impl FnOnce() -> Result<()>) -> Result<()> {
+fn recoverable(
+    recovery: &RecoveryState,
+    abandoned: &mut bool,
+    step: impl FnOnce() -> Result<()>,
+) -> Result<()> {
     match step() {
         Ok(()) => Ok(()),
-        Err(error) => match recovery {
-            Recovery::Off => Err(error),
-            Recovery::On => Ok(()),
-        },
+        Err(error) => {
+            if !recovery.is_on() {
+                return Err(error);
+            }
+            *abandoned = true;
+            Ok(())
+        }
     }
 }
 
@@ -126,7 +228,6 @@ pub fn unwarp_chunk<'a>(
 
     Ok(())
 }
-
 /// Applies a step to every statement list of a function and renumbers the
 /// blocks afterwards, which may have moved.
 fn run_step<'a>(
@@ -351,6 +452,7 @@ fn create_next_block<'a>(alloc: &'a Allocator, original: ArenaNode<'a>) -> Arena
                 is_loop: false,
                 contents: ArenaVec::from_iter_in([], &alloc),
                 warp: None,
+                meta: Meta::default(),
             },
             &alloc,
         )),

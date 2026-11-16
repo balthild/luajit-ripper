@@ -416,6 +416,7 @@ fn clone_shallow<'a>(
                 is_loop: inner.is_loop,
                 contents: ArenaVec::from_iter_in(list(&inner.contents), &alloc),
                 warp: inner.warp,
+                meta: inner.meta,
             },
             &alloc,
         )),

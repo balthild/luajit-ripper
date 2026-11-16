@@ -4,7 +4,7 @@
 //! without comparing identity, folding a value into a table constructor, and
 //! checking whether a subtree reads a given table.
 
-use oxc_allocator::{Allocator, ArenaBox};
+use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
 
 use super::ext::*;
 use super::nodes::*;
@@ -238,4 +238,55 @@ pub fn insert_table_record<'a>(
         .list_set_contents(alloc, records_contents);
 
     true
+}
+
+// MARK: failure reporting
+
+/// The statement that opens a function the decompiler gave up on entirely.
+pub const FAILED_MESSAGE: &[u8] = b"Decompilation failed";
+
+/// The statement that opens a function only partly recovered.
+pub const INCOMPLETE_MESSAGE: &[u8] = b"Decompilation incomplete";
+
+/// Builds an `error(message)` call statement.
+pub fn new_error_call<'a>(alloc: &'a Allocator, message: &[u8]) -> ArenaNode<'a> {
+    let error_name = ArenaNode::new(
+        alloc,
+        Node::Identifier(ArenaBox::new_in(
+            Identifier {
+                kind: IdentifierKind::Builtin,
+                name: Some("error"),
+                slot: 0,
+                id: None,
+                possible_ids: ArenaVec::new_in(&alloc),
+                local_end: None,
+                meta: Meta::default(),
+            },
+            &alloc,
+        )),
+    );
+
+    let message = ArenaNode::new(
+        alloc,
+        Node::Constant(ArenaBox::new_in(
+            Constant {
+                value: ConstantValue::String(alloc.alloc_slice_copy(message)),
+                meta: Meta::default(),
+            },
+            &alloc,
+        )),
+    );
+
+    ArenaNode::new(
+        alloc,
+        Node::FunctionCall(ArenaBox::new_in(
+            FunctionCall {
+                function: error_name,
+                arguments: ArenaNode::new_statements(alloc, [message]),
+                is_method: false,
+                meta: Meta::default(),
+            },
+            &alloc,
+        )),
+    )
 }

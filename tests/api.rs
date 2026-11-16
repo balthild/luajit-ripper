@@ -290,3 +290,50 @@ fn a_called_function_literal_is_wrapped_in_parentheses() {
 
     support::compile_source(&luajit, "called_literal_again", &text, false);
 }
+
+#[test]
+fn a_function_that_was_given_up_on_opens_with_a_call_that_raises() {
+    // The recovering mode used to leave such a function as plain code, which
+    // reads as if it were faithful and returns the wrong value when run. The
+    // comment that was meant to point it out never reached the output, so this
+    // checks the output itself rather than any marking inside the tree.
+    let Some(luajit) = support::luajit() else {
+        eprintln!("luajit not found, skipping");
+        return;
+    };
+
+    // A backward goto: the branch that loops cannot be told from straight line
+    // code, so the function is one the passes give up on. Goto support stays
+    // off by default, so this input keeps failing.
+    let source = "local n = 0\n\
+                  ::again::\n\
+                  n = n + 1\n\
+                  if n < 3 then goto again end\n\
+                  return n\n";
+    let dump = support::compile_source(&luajit, "silent_loop", source, true);
+
+    let strict = luajit_ripper::decompile(&dump, &Default::default());
+    assert!(
+        strict.is_err(),
+        "the strict mode must not pretend it decompiled this: {strict:?}"
+    );
+
+    let options = luajit_ripper::Options {
+        on_function_error: luajit_ripper::OnFunctionError::Mark,
+        ..Default::default()
+    };
+    let text = luajit_ripper::decompile(&dump, &options).expect("recovering must not fail");
+
+    assert!(
+        text.starts_with("error(\"Decompilation incomplete\")"),
+        "the function has to raise before anything else: {text}"
+    );
+    assert!(
+        text.contains("n = n + 1"),
+        "what was recovered is kept for the reader: {text}"
+    );
+    assert!(
+        !text.contains("-- Decompilation error in this vicinity:"),
+        "the comment is what did not work; the call has to carry the warning: {text}"
+    );
+}

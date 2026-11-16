@@ -64,8 +64,8 @@ struct Cli {
     #[arg(long)]
     bit_library: bool,
 
-    /// Write the regions that cannot be structured into code with a comment
-    /// pointing them out, instead of failing the entire chunk.
+    /// Write the functions that cannot be structured into code with an
+    /// `error()` call, instead of failing the entire chunk.
     #[arg(long)]
     mark_errors: bool,
 }

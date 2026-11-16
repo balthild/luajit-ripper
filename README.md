@@ -33,7 +33,7 @@ luajit-ripper --input <dir of dumps> --output <dir> [...OPTIONS]
 | `--slots` | Let unnamed registers carry the ids of the definitions they may refer to. |
 | `--syntactic-sugar` | Write `t.f = function(self) end` as `function t:f() end`. |
 | `--bit-library` | Write bit operations as `bit.band(a, b)` instead of `a & b`. |
-| `--mark-errors` | Write the regions that cannot be structured into code with a comment pointing them out, instead of failing the entire chunk. |
+| `--mark-errors` | Write the functions that cannot be structured into code with an `error()` call, instead of failing the entire chunk. |
 | `--incremental` | Decompile only dumps whose outputs have different modification times. |
 | `--delete` | For directory input, remove the lua files inside the output directory that this run did not produce. |
 
@@ -103,7 +103,9 @@ Rebuilding source from bytecode is not always possible, because a jump target do
 
 Both are inherited from the original decompiler.
 
-`OnFunctionError::Mark` turns the first case from a failure into a warning: the region is written as the statements it holds and pointed out with a `-- Decompilation error in this vicinity:` comment. The recovered code is usually right, but a branch that could not be told apart loses the arm that was not taken. A function that could not be finished at all is replaced by an `error("Decompilation failed")` call instead, so the rest of the chunk stays usable.
+`OnFunctionError::Mark` keeps the rest of a chunk usable. A function that had to be given up on is opened with an `error()` call, followed by whatever was recovered; one that could not be finished at all becomes `error("Decompilation failed")`.
+
+What is recovered is usually right but not always: a branch that could not be told apart loses the arm that was not taken. The output is meant to be read, not run.
 
 ## License
 

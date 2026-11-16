@@ -37,13 +37,14 @@ pub struct Meta {
     /// the code around it is not to be trusted. Only the unwarper's recovery
     /// mode ever sets it; see [`crate::ast::unwarper::Recovery`].
     pub error_here: bool,
-    /// Whether this function could not be decompiled at all.
+    /// Whether this function could not be decompiled faithfully.
     ///
     /// Unlike [`Meta::error_here`], which says that a region inside a function
-    /// was given up on, this one says that the function itself had to be
-    /// replaced by a call that reports the failure. Nothing is written from it,
-    /// so it marks the function for a caller that wants to tell a chunk that
-    /// came out whole from one that only came out in part.
+    /// was given up on, this one says that the function as a whole is not to be
+    /// relied on: it either had to be replaced by a call that reports the
+    /// failure, or it opens with one and what follows is only partly recovered.
+    /// It marks the function for a caller that wants to tell a chunk that came
+    /// out whole from one that only came out in part.
     pub failed_here: bool,
 }
 
@@ -220,6 +221,7 @@ impl<'a> Node<'a> {
             Node::IteratorWarp(inner) => Some(&inner.meta),
             Node::NumericLoopWarp(inner) => Some(&inner.meta),
             Node::EndWarp(inner) => Some(&inner.meta),
+            Node::Block(inner) => Some(&inner.meta),
             _ => None,
         }
     }
@@ -251,6 +253,7 @@ impl<'a> Node<'a> {
             Node::IteratorWarp(inner) => Some(&mut inner.meta),
             Node::NumericLoopWarp(inner) => Some(&mut inner.meta),
             Node::EndWarp(inner) => Some(&mut inner.meta),
+            Node::Block(inner) => Some(&mut inner.meta),
             _ => None,
         }
     }
@@ -831,6 +834,12 @@ pub struct Block<'a> {
     pub is_loop: bool,
     pub contents: ArenaVec<'a, ArenaNode<'a>>,
     pub warp: Option<ArenaNode<'a>>,
+    /// Only the marks are used; a block has no address of its own.
+    ///
+    /// [`Node::addr`] reads this, and the slot passes treat any node that has
+    /// one as a statement boundary, so an address here would move the points
+    /// where locals are named.
+    pub meta: Meta,
 }
 
 impl<'a> Block<'a> {
@@ -844,6 +853,7 @@ impl<'a> Block<'a> {
             is_loop: false,
             contents: ArenaVec::new_in(&alloc),
             warp: None,
+            meta: Meta::default(),
         }
     }
 }

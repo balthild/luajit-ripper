@@ -26,10 +26,9 @@
 //! * A branch whose two arms only meet again through a chain of empty jumps
 //!   cannot be told from straight line code. [`Options::on_function_error`]
 //!   decides what happens: the chunk fails, or the region is written as the
-//!   statements it holds and pointed out with a
-//!   `-- Decompilation error in this vicinity:` comment. The recovered code is
-//!   usually right, but a branch that could not be told apart loses the arm that
-//!   was not taken.
+//!   statements it holds and the function is opened with a call that raises.
+//!   The recovered code is usually right, but a branch that could not be told
+//!   apart loses the arm that was not taken.
 //! * A few control flow graphs are reconstructed into statements that Lua will
 //!   not parse, such as a `return` that ends up in front of the statements that
 //!   follow it. Nothing detects this case, so the result has to be compiled to
@@ -50,11 +49,9 @@ pub mod ast;
 #[doc(hidden)]
 pub mod lua;
 
-use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
+use oxc_allocator::Allocator;
 
-use crate::ast::nodes::{
-    ArenaNode, Constant, ConstantValue, FunctionCall, Identifier, IdentifierKind, Meta, Node,
-};
+use crate::ast::nodes::{ArenaNode, Node};
 use crate::ast::unwarper::Recovery;
 pub use crate::error::{Error, Result};
 pub use crate::lua::writer::{BitOpStyle, Indent};
@@ -65,13 +62,12 @@ pub enum OnFunctionError {
     /// Stop and report the error.
     #[default]
     Fail,
-    /// Write an `error("Decompilation failed")` call into the function and
-    /// carry on with the rest of the chunk.
+    /// Keep whatever was recovered and carry on with the rest of the chunk.
     ///
-    /// The regions a pass gives up on are written as the statements they hold
-    /// and pointed out with a comment, so that as much of the function as
-    /// possible is still usable. The call is only written for a function that
-    /// could not be finished at all.
+    /// A function that had to be given up on is opened with an
+    /// `error("Decompilation incomplete")` call, followed by what was
+    /// recovered; one that could not be finished at all becomes
+    /// `error("Decompilation failed")`.
     Mark,
 }
 
@@ -178,9 +174,10 @@ fn unwarp_chunk<'a>(alloc: &'a Allocator, root: ArenaNode<'a>, options: &Options
     };
 
     for function in functions {
-        // Recovering already handles the regions a pass gives up on, so the
-        // fallback is only reached by a function that could not be written at
-        // all, such as one whose control flow never got structured.
+        // A pass that gives up on a region is handled inside `unwarp`, which
+        // opens the function with a call that raises. What reaches here is only
+        // a function whose tree could not be flattened at all, and that one has
+        // no recovered code left to keep.
         if let Err(error) = ast::unwarper::unwarp(alloc, function, recovery) {
             match options.on_function_error {
                 OnFunctionError::Fail => return Err(error),
@@ -194,45 +191,7 @@ fn unwarp_chunk<'a>(alloc: &'a Allocator, root: ArenaNode<'a>, options: &Options
 
 /// Replaces the body of a function with a call that reports the failure.
 fn mark_function_failed<'a>(alloc: &'a Allocator, function: ArenaNode<'a>) {
-    let error_name = ArenaNode::new(
-        alloc,
-        Node::Identifier(ArenaBox::new_in(
-            Identifier {
-                kind: IdentifierKind::Builtin,
-                name: Some("error"),
-                slot: 0,
-                id: None,
-                possible_ids: ArenaVec::new_in(&alloc),
-                local_end: None,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
-    );
-
-    let message = ArenaNode::new(
-        alloc,
-        Node::Constant(ArenaBox::new_in(
-            Constant {
-                value: ConstantValue::String(alloc.alloc_slice_copy(b"Decompilation failed")),
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
-    );
-
-    let call = ArenaNode::new(
-        alloc,
-        Node::FunctionCall(ArenaBox::new_in(
-            FunctionCall {
-                function: error_name,
-                arguments: ArenaNode::new_statements(alloc, [message]),
-                is_method: false,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
-    );
+    let call = ast::helpers::new_error_call(alloc, ast::helpers::FAILED_MESSAGE);
 
     // The function is marked as well as emptied: what it says is written out,
     // so nothing that reads the source can tell it apart from a function that

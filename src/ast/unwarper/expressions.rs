@@ -35,7 +35,7 @@ use crate::error::{Error, Result};
 pub fn unwarp_expressions<'a>(
     alloc: &'a Allocator,
     blocks: Vec<ArenaNode<'a>>,
-    recovery: Recovery,
+    recovery: &RecoveryState,
 ) -> Result<Vec<ArenaNode<'a>>> {
     let mut blocks = blocks;
     let mut pack: Vec<Expression<'a>> = Vec::new();
@@ -94,9 +94,10 @@ pub fn unwarp_expressions<'a>(
         let (expressions, unused) = match found {
             Ok(found) => found,
             Err(error) => {
-                if recovery == Recovery::Off {
+                if !recovery.is_on() {
                     return Err(error);
                 }
+                recovery.report();
                 start.mark_error();
                 (Vec::new(), Vec::new())
             }
@@ -668,7 +669,7 @@ fn unwarp_expressions_pack<'a>(
     alloc: &'a Allocator,
     blocks: &mut Vec<ArenaNode<'a>>,
     pack: &[Expression<'a>],
-    recovery: Recovery,
+    recovery: &RecoveryState,
 ) -> Result<()> {
     let mut replacements: Vec<(ArenaNode<'a>, ArenaNode<'a>)> = Vec::new();
     let lookup =
@@ -779,9 +780,10 @@ fn unwarp_expressions_pack<'a>(
         if let Err(error) = unwarp_logical_expression(alloc, start, end, &body) {
             // The subexpression is left as it was found, so what it holds is
             // written as separate statements.
-            if recovery == Recovery::Off {
+            if !recovery.is_on() {
                 return Err(error);
             }
+            recovery.report();
             start.mark_error();
         }
 
@@ -825,6 +827,7 @@ fn unwarp_expressions_pack<'a>(
                         is_loop: false,
                         contents: ArenaVec::from_iter_in([], &alloc),
                         warp: blocks[end_index - 1].block_warp(),
+                        meta: Meta::default(),
                     },
                     &alloc,
                 )),

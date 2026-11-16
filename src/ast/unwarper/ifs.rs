@@ -27,7 +27,7 @@ use crate::error::{Error, Result};
 pub fn unwarp_ifs<'a>(
     alloc: &'a Allocator,
     blocks: Vec<ArenaNode<'a>>,
-    recovery: Recovery,
+    recovery: &RecoveryState,
 ) -> Result<Vec<ArenaNode<'a>>> {
     unwarp_if_region(alloc, blocks, None, None, recovery)
 }
@@ -42,7 +42,7 @@ fn unwarp_if_region<'a>(
     blocks: Vec<ArenaNode<'a>>,
     _top_end: Option<ArenaNode<'a>>,
     topmost_end: Option<ArenaNode<'a>>,
-    recovery: Recovery,
+    recovery: &RecoveryState,
 ) -> Result<Vec<ArenaNode<'a>>> {
     let mut boundaries: Vec<(usize, usize)> = Vec::new();
 
@@ -113,9 +113,10 @@ fn unwarp_if_region<'a>(
             // written as such: the condition keeps its statements and the body
             // is dropped, which is what the block bookkeeping below does. The
             // block is marked so that the loss is visible in the output.
-            if recovery == Recovery::Off {
+            if !recovery.is_on() {
                 return Err(error);
             }
+            recovery.report();
             start.mark_error();
         }
 
@@ -210,7 +211,7 @@ fn unwarp_if_statement<'a>(
     body: &[ArenaNode<'a>],
     end: ArenaNode<'a>,
     topmost_end: ArenaNode<'a>,
-    recovery: Recovery,
+    recovery: &RecoveryState,
 ) -> Result<()> {
     let (expression, body, false_target) =
         extract_if_expression(alloc, start, body, end, topmost_end)?;
