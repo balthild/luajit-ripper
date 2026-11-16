@@ -244,6 +244,83 @@ fn recovering_does_not_change_a_chunk_that_already_decompiles() {
 }
 
 #[test]
+fn a_captured_register_is_named_the_same_on_both_sides() {
+    // A stripped dump still says which register of the parent an upvalue
+    // captured. Nothing read that, so the parent wrote `slot0` and the closure
+    // wrote `uv0` for the same storage: two globals once compiled again, and
+    // the closure's writes went nowhere.
+    let Some(luajit) = support::luajit() else {
+        eprintln!("luajit not found, skipping");
+        return;
+    };
+
+    let source = "local n = 0\n\
+                  local function bump()\n\
+                  \tn = n + 1\n\
+                  \treturn n\n\
+                  end\n\
+                  bump()\n\
+                  bump()\n\
+                  return n\n";
+    let dump = support::compile_source(&luajit, "captured", source, false);
+    let text = luajit_ripper::decompile(&dump, &Default::default()).expect("must decompile");
+
+    assert!(
+        !text.contains("uv"),
+        "no upvalue is left unrelated to the register it captured: {text}"
+    );
+
+    // The pair has to share one name, so the closure has to write the same
+    // variable the parent returns.
+    let returned = text
+        .lines()
+        .last()
+        .expect("a return statement")
+        .trim()
+        .to_owned();
+    let name = returned
+        .strip_prefix("return ")
+        .expect("the last line returns a value")
+        .to_owned();
+    assert!(
+        text.contains(&format!("{name} = {name} + 1")),
+        "the closure has to update `{name}`, not a lookalike: {text}"
+    );
+
+    support::compile_source(&luajit, "captured_again", &text, false);
+}
+
+#[test]
+fn a_chunk_with_debug_info_keeps_its_own_names() {
+    // The recovered name must not replace one the dump already records. The
+    // register this fixture captures holds another value before the closure is
+    // created, so naming it for the whole function would fuse the two.
+    let Some(luajit) = support::luajit() else {
+        eprintln!("luajit not found, skipping");
+        return;
+    };
+
+    let source = "local n = 0\n\
+                  local function bump()\n\
+                  \tn = n + 1\n\
+                  \treturn n\n\
+                  end\n\
+                  bump()\n\
+                  return n\n";
+    let dump = support::compile_source(&luajit, "captured_named", source, true);
+    let text = luajit_ripper::decompile(&dump, &Default::default()).expect("must decompile");
+
+    assert!(
+        text.contains("local n = 0"),
+        "the name from the debug information is kept: {text}"
+    );
+    assert!(
+        !text.contains("captured"),
+        "a name is not invented where the dump already has one: {text}"
+    );
+}
+
+#[test]
 fn a_malformed_dump_is_reported_as_an_error() {
     let error = luajit_ripper::decompile(b"not a dump", &Default::default())
         .expect_err("garbage must not decompile");

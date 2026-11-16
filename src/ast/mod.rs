@@ -21,3 +21,4 @@ pub mod nodes;
 pub mod slotworks;
 pub mod traverse;
 pub mod unwarper;
+pub mod upvalues;

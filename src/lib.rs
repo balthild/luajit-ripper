@@ -126,6 +126,11 @@ pub fn decompile_ast<'a>(
 
     ast::locals::mark_locals(root, false);
 
+    // A captured register has to be a variable before the temporary registers
+    // are folded away, or folding would take it along with them. Nothing needs
+    // naming for a dump that says what lives where, so this is a no-op then.
+    ast::upvalues::link_upvalues(alloc, root);
+
     ast::slotworks::eliminate_temporary(
         alloc,
         root,

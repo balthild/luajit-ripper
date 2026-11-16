@@ -36,6 +36,17 @@ pub const KTAB_NUM: u32 = 4;
 /// Lowest table item tag that encodes a string; the tag carries the length.
 pub const KTAB_STR: u32 = 5;
 
+/// Marks an upvalue reference as naming a register of the enclosing function.
+///
+/// An upvalue is either a register of the function that creates the closure or
+/// an upvalue it captured itself; without this bit the low 8 bits are the index
+/// into the *parent's* upvalue list rather than its register file.
+pub const PROTO_UV_LOCAL: u16 = 0x8000;
+/// Marks a captured upvalue the compiler knows the function never assigns.
+pub const PROTO_UV_IMMUTABLE: u16 = 0x4000;
+/// The bits of an upvalue reference that are not the index itself.
+pub const PROTO_UV_MASK: u16 = !(PROTO_UV_LOCAL | PROTO_UV_IMMUTABLE);
+
 /// A constant of a GC type.
 #[derive(Debug, PartialEq)]
 pub enum Const<'a> {
@@ -182,6 +193,17 @@ impl<'a> Constants<'a> {
     /// The string constant at `index`, if it is a string.
     pub fn string_at(&self, index: u32) -> Option<&'a [u8]> {
         self.kgc_at(index).and_then(Const::as_str)
+    }
+
+    /// Upvalue `index` as a pair of "whether it names a parent register" and
+    /// the index it actually refers to.
+    ///
+    /// A local upvalue resolves to a register of the enclosing function; every
+    /// other one resolves to an upvalue that function captured in turn.
+    pub fn upvalue_ref(&self, index: u32) -> Option<(bool, u32)> {
+        let raw = *self.upvalue_refs.get(index as usize)?;
+        let is_local = raw & PROTO_UV_LOCAL != 0;
+        Some((is_local, u32::from(raw & PROTO_UV_MASK)))
     }
 }
 
