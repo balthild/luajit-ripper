@@ -258,6 +258,50 @@ impl<'a> SlotReference<'a> {
     }
 }
 
+/// Whether a reference reads a register its enclosing loop also writes.
+///
+/// A read inside a loop runs once per iteration. If the loop leaves the
+/// register alone, every iteration reads the value written before it and
+/// inlining that value is right. If the loop writes it, later iterations read
+/// their own value, and inlining would compute the result of the first
+/// iteration only.
+///
+/// This looks at the tree rather than at the graph: the interesting case is
+/// found after the graph has been flattened into statements already.
+fn is_written_by_its_loop(path: &[ArenaNode<'_>], slot: u32) -> bool {
+    let Some(body) = path.iter().rev().find(|node| {
+        node.is_numeric_for() || node.is_iterator_for() || node.is_while() || node.is_repeat_until()
+    }) else {
+        return false;
+    };
+
+    let mut stack: Vec<ArenaNode<'_>> = body.borrow().children();
+    while let Some(node) = stack.pop() {
+        if node.is_function_definition() {
+            continue;
+        }
+        let writes = node.is_assignment_and(|inner| {
+            inner
+                .destinations
+                .list_contents()
+                .iter()
+                .any(|destination| writes_register(*destination, slot))
+        });
+        if writes {
+            return true;
+        }
+        stack.extend(node.borrow().children());
+    }
+
+    false
+}
+
+fn writes_register(node: ArenaNode<'_>, slot: u32) -> bool {
+    node.is_identifier_and(|identifier| {
+        identifier.kind == IdentifierKind::Slot && identifier.slot == slot
+    })
+}
+
 /// A register and everything that refers to it.
 struct SlotInfo<'a> {
     slot: u32,
@@ -892,8 +936,19 @@ fn fill_simple_refs<'a>(
 
     // Inlining is only safe while there is a single use: with two, the value
     // would be computed twice, and computing it may have side effects.
+    //
+    // A single use inside a loop is not enough either when that loop writes the
+    // register: the read then happens once per iteration, and the value written
+    // before the loop is what only the first one reads.
+    let slot = info.borrow().slot;
+    let loop_carried = new_simple
+        .iter()
+        .any(|simple| is_written_by_its_loop(&simple.reference.path, slot));
+
     let count = new_simple.len();
-    if count == 1 || (!safe_mode && count == 2) {
+    if loop_carried {
+        data.unsafe_slots.push(info);
+    } else if count == 1 || (!safe_mode && count == 2) {
         data.simple.extend(new_simple);
     } else if count > 1 {
         data.unsafe_slots.push(info);

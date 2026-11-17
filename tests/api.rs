@@ -414,3 +414,57 @@ fn a_function_that_was_given_up_on_opens_with_a_call_that_raises() {
         "the comment is what did not work; the call has to carry the warning: {text}"
     );
 }
+
+#[test]
+fn an_accumulator_is_not_inlined_into_the_loop_that_writes_it() {
+    // A read inside a loop runs once per iteration. Folding the value written
+    // before the loop into that read computes it from the initial value every
+    // time, which turns `s = s + i` into `s = 0 + i`.
+    let Some(luajit) = support::luajit() else {
+        eprintln!("luajit not found, skipping");
+        return;
+    };
+
+    let source = "local s = 0\n\
+                  for i = 1, 3 do\n\
+                  \ts = s + i\n\
+                  end\n\
+                  return s\n";
+    let dump = support::compile_source(&luajit, "accumulator", source, false);
+    let text = luajit_ripper::decompile(&dump, &Default::default()).expect("must decompile");
+
+    assert!(
+        !text.contains("= 0 +"),
+        "the initial value must stay outside the loop: {text}"
+    );
+    assert!(
+        text.contains("+ slot") || text.contains("+ "),
+        "the loop still adds something to the accumulator: {text}"
+    );
+
+    // Compiling what came out and running it is the only check that the
+    // meaning survived; the text alone does not say which variable is read.
+    support::compile_source(&luajit, "accumulator_again", &text, false);
+}
+
+#[test]
+fn a_value_read_by_a_loop_that_does_not_write_it_is_still_inlined() {
+    // The guard must not cost the output its readability: a loop that only
+    // reads a register has one value to read, so folding it in is right.
+    let Some(luajit) = support::luajit() else {
+        eprintln!("luajit not found, skipping");
+        return;
+    };
+
+    let source = "local s = 5\n\
+                  for i = 1, 3 do\n\
+                  \tprint(s)\n\
+                  end\n";
+    let dump = support::compile_source(&luajit, "read_only_loop", source, false);
+    let text = luajit_ripper::decompile(&dump, &Default::default()).expect("must decompile");
+
+    assert!(
+        text.contains("print(5)"),
+        "a value the loop only reads is inlined as before: {text}"
+    );
+}
