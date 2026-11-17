@@ -416,6 +416,39 @@ fn a_function_that_was_given_up_on_opens_with_a_call_that_raises() {
 }
 
 #[test]
+fn a_loop_without_a_conditional_exit_is_not_read_as_a_branch() {
+    // The repeat-until repair looks at the instruction before the loop exit and
+    // assumes it is the condition. It is not one for a loop whose body ends in
+    // ordinary code, and reading its operand as a jump displacement used to
+    // report "jump target is outside the function" for a perfectly valid dump.
+    let Some(luajit) = support::luajit() else {
+        eprintln!("luajit not found, skipping");
+        return;
+    };
+
+    let source = "local log = {}\n\
+                  local i = 0\n\
+                  ::top::\n\
+                  i = i + 1\n\
+                  if i > 3 then goto done end\n\
+                  log[#log + 1] = i\n\
+                  goto top\n\
+                  ::done::\n\
+                  return log\n";
+    let dump = support::compile_source(&luajit, "no_conditional_exit", source, true);
+
+    // Whether this dump decompiles is goto's business, not this guard's; what
+    // matters here is that the loop head is no longer read as a branch and
+    // reported as a jump that leaves the function.
+    if let Err(error) = luajit_ripper::decompile(&dump, &Default::default()) {
+        assert!(
+            !error.to_string().contains("jump target is outside"),
+            "the loop head has to be read correctly: {error}"
+        );
+    }
+}
+
+#[test]
 fn an_accumulator_is_not_inlined_into_the_loop_that_writes_it() {
     // A read inside a loop runs once per iteration. Folding the value written
     // before the loop into that read computes it from the initial value every

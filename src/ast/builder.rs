@@ -1335,6 +1335,14 @@ impl<'a> Builder<'a> {
                 continue;
             }
 
+            // The instruction before the exit is the loop condition only when
+            // it is a branch. Anything else means the loop already ends in
+            // ordinary code, so there is nothing to repair.
+            if !matches!(condition.op, Opcode::UCLO | Opcode::ISNEXT) {
+                index += 1;
+                continue;
+            }
+
             let destination =
                 self.jump_destination(loop_condition_addr as u32, &condition)? as usize;
             if destination <= index {
@@ -1459,6 +1467,13 @@ impl<'a> Builder<'a> {
             }
 
             let condition_jump = self.instructions[index + 1];
+            if !matches!(
+                condition_jump.op,
+                Opcode::JMP | Opcode::UCLO | Opcode::ISNEXT
+            ) {
+                index += 1;
+                continue;
+            }
             let destination = self.jump_destination((index + 1) as u32, &condition_jump)?;
 
             let Some(leading_index) = leading_jump_index else {
