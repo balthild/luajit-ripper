@@ -184,23 +184,43 @@ impl<'a> ArenaNode<'a> {
     /// changes visible in both.
     pub fn deep_clone(self, alloc: &'a Allocator) -> ArenaNode<'a> {
         let mut copies = HashMap::new();
-        deep_clone_into(alloc, self, &mut copies)
+        let copy = deep_clone_into(alloc, self, &mut copies);
+        remap_warp_targets(copy, &copies);
+
+        copy
     }
 }
 
-/// Copies a list of nodes, giving two occurrences of the same node one copy.
+/// Points the warps of a copy at the copies of the blocks they lead to.
 ///
-/// This is what keeps a copy of a graph with shared children a graph with
-/// shared children.
-fn deep_clone_list<'a>(
-    alloc: &'a Allocator,
-    nodes: impl IntoIterator<Item = ArenaNode<'a>>,
-    copies: &mut HashMap<ArenaNode<'a>, ArenaNode<'a>>,
-) -> Vec<ArenaNode<'a>> {
-    nodes
-        .into_iter()
-        .map(|node| deep_clone_into(alloc, node, copies))
-        .collect()
+/// Warp targets are not children, so [`deep_clone_into`] never walks them and
+/// the copies would otherwise still jump into the graph they were copied from.
+/// A target that was not copied is left alone: nothing reachable from the copy
+/// names it, so the passes have no way to rewrite it either.
+fn remap_warp_targets<'a>(root: ArenaNode<'a>, copies: &HashMap<ArenaNode<'a>, ArenaNode<'a>>) {
+    let remap = |slot: &mut Option<ArenaNode<'a>>| {
+        *slot = slot.and_then(|target| copies.get(&target).copied());
+    };
+
+    for node in root.iter_nodes() {
+        match &mut *node.borrow_mut() {
+            Node::ConditionalWarp(inner) => {
+                remap(&mut inner.true_target);
+                remap(&mut inner.false_target);
+            }
+            Node::UnconditionalWarp(inner) => remap(&mut inner.target),
+            Node::EndWarp(inner) => remap(&mut inner.target),
+            Node::IteratorWarp(inner) => {
+                remap(&mut inner.body);
+                remap(&mut inner.way_out);
+            }
+            Node::NumericLoopWarp(inner) => {
+                remap(&mut inner.body);
+                remap(&mut inner.way_out);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn deep_clone_into<'a>(
@@ -212,7 +232,7 @@ fn deep_clone_into<'a>(
         return *copy;
     }
 
-    let shallow = clone_shallow(alloc, &source.borrow(), copies);
+    let shallow = clone_shallow(alloc, &source.borrow());
     let copy = ArenaNode::new(alloc, shallow);
     copies.insert(source, copy);
 
@@ -233,13 +253,9 @@ fn deep_clone_into<'a>(
 
 /// Copies a node one level deep: the children are still the originals, which
 /// [`deep_clone_into`] replaces with copies afterwards.
-fn clone_shallow<'a>(
-    alloc: &'a Allocator,
-    source: &Node<'a>,
-    copies: &mut HashMap<ArenaNode<'a>, ArenaNode<'a>>,
-) -> Node<'a> {
-    let mut list = |nodes: &ArenaVec<'a, ArenaNode<'a>>| -> Vec<ArenaNode<'a>> {
-        deep_clone_list(alloc, nodes.iter().copied(), copies)
+fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
+    let list = |nodes: &ArenaVec<'a, ArenaNode<'a>>| -> Vec<ArenaNode<'a>> {
+        nodes.iter().copied().collect()
     };
 
     match source {

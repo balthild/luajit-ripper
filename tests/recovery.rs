@@ -131,3 +131,40 @@ fn marking_a_list_or_a_primitive_is_harmless() {
     primitive.mark_error();
     assert!(!primitive.has_error());
 }
+
+#[test]
+fn a_cloned_graph_jumps_within_itself() {
+    // A warp target is not a child, so a copy that only walks children would
+    // keep jumping into the graph it came from. That graph is rewritten by the
+    // passes, so a copy left pointing into it would be changed under its feet.
+    let alloc = support::arena();
+    let block = |index: u32, address: u32| {
+        ArenaNode::new(
+            alloc,
+            Node::Block(ArenaBox::new_in(
+                Block::new(alloc, index, address, address),
+                &alloc,
+            )),
+        )
+    };
+
+    let first = block(0, 1);
+    let second = block(1, 3);
+    first.borrow_mut().block_set_flow_to(alloc, second);
+
+    let list = ArenaNode::new_statements(alloc, vec![first, second]);
+    let copy = list.deep_clone(alloc);
+
+    let copied = copy.list_contents();
+    let target = copied[0].block_warp().and_then(|warp| warp.target(true));
+
+    let copied_second = target.expect("the copy keeps the jump");
+    assert!(
+        copied_second.same_as(copied[1]),
+        "the copy jumps to the block it was copied with"
+    );
+    assert!(
+        !copied_second.same_as(second),
+        "the copy must jump to a copy, not into the original graph"
+    );
+}
