@@ -377,3 +377,23 @@ fn nested_loops_are_rebuilt() {
         "{dumped}"
     );
 }
+
+#[test]
+fn a_goto_back_edge_fails_as_unsupported() {
+    let Some(luajit) = support::luajit() else {
+        eprintln!("luajit not found, skipping");
+        return;
+    };
+
+    // A `goto` jumping back leaves no loop marker and no condition behind, so
+    // the loop builder has no expression to build. That is a missing feature,
+    // not a bug: the failure must say `goto`, not an internal error.
+    let source = "local function f(x)\n\t::top::\n\tg()\n\tif x > 0 then\n\t\tgoto top\n\tend\nend\nreturn f\n";
+    let chunk = support::chunk_from_source(&luajit, "goto_back", source);
+    let error = build_and_unwarp(chunk).expect_err("a goto loop must not unwarp");
+
+    assert!(
+        error.to_string().contains("goto"),
+        "the failure must name the feature: {error}"
+    );
+}

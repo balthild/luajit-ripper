@@ -867,6 +867,16 @@ fn unwarp_loop<'a>(
             expression.extend_from_slice(&body[..i]);
             body = body[i..].to_vec();
 
+            // An empty condition means the back edge was not left by a loop
+            // the compiler knows: a `goto` jumping back leaves no marker and
+            // no condition behind. Say so instead of failing on the empty
+            // body further down.
+            if expression.is_empty() {
+                return Err(Error::Unsupported(
+                    "goto statements are not supported".to_string(),
+                ));
+            }
+
             fix_expression(&expression, start, end);
 
             let true_block = *body
