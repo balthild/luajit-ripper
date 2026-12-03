@@ -112,3 +112,61 @@ fn a_field_constructor_is_compared_safely() {
         "the nested write has to survive: {text}"
     );
 }
+
+#[test]
+fn an_empty_branch_on_a_pure_comparison_leaves_no_degenerate_branch() {
+    let Some(luajit) = support::luajit() else {
+        eprintln!("luajit not found, skipping");
+        return;
+    };
+
+    // An empty `then` and `else` leave the comparison with nowhere to go, so
+    // the branch is dropped and the code after it stays where it is. A
+    // compiler that optimises the empty branches away produces no chain at
+    // all; this pins the shape it does produce.
+    let source = concat!(
+        "local function f(a)\n",
+        "\tif a == 1 then\n",
+        "\telse\n",
+        "\tend\n",
+        "\treturn 2\n",
+        "end\n",
+        "return f\n",
+    );
+    let text = decompile(&luajit, "empty_pure_branch", source);
+
+    assert!(text.contains("return 2"), "the code after it stays: {text}");
+    assert!(
+        !text.contains("false"),
+        "no degenerate branch is introduced: {text}"
+    );
+}
+
+#[test]
+fn a_register_condition_keeps_its_degenerate_branch() {
+    let Some(luajit) = support::luajit() else {
+        eprintln!("luajit not found, skipping");
+        return;
+    };
+
+    // A condition stored in a register is part of an expression the later
+    // passes still assemble (`and` here). Dropping the branch would lose the
+    // merge, so the degenerate shape is kept on purpose.
+    let source = concat!(
+        "local function f(a)\n",
+        "\tif a and false then\n",
+        "\t\treturn 1\n",
+        "\tend\n",
+        "\treturn 2\n",
+        "end\n",
+        "return f\n",
+    );
+    let text = decompile(&luajit, "register_condition", source);
+
+    assert!(
+        text.contains("if a and false then"),
+        "the merge has to survive: {text}"
+    );
+    assert!(text.contains("return 1"), "{text}");
+    assert!(text.contains("return 2"), "{text}");
+}

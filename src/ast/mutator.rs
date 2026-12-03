@@ -283,12 +283,18 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
 
     // MARK: unreachable branches
 
-    /// Replaces a conditional warp with two identical targets by a branch on
-    /// the constant `false`.
+    /// Flows through a branch whose outcomes turned out to lead nowhere new.
     ///
     /// The true target leads through a chain of blocks that only hold a no-op
     /// until it reaches the false target, which means neither outcome of the
-    /// original comparison could have changed where execution goes.
+    /// original comparison could have changed where execution goes. The branch
+    /// is replaced by a fallthrough into the false target, and the no-op chain
+    /// is dropped.
+    ///
+    /// This diverges from ljd, which keeps the branch and points both of its
+    /// targets at the same block. That shape leaves the condition with nowhere
+    /// to leave through, so the `if` pass cannot tell it apart from real code
+    /// and gives up on the whole function.
     fn simplify_unreachable_conditional_warps(
         &mut self,
         blocks: &mut Vec<ArenaNode<'a>>,
@@ -300,14 +306,21 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
         let Some(warp) = block.block_warp() else {
             return;
         };
-        let Some((target, false_target, _)) = warp.conditional_targets() else {
+        let Some((target, false_target, slot)) = warp.conditional_targets() else {
             return;
         };
         let Some(target) = target else {
             return;
         };
+        let Some(false_target) = false_target else {
+            return;
+        };
 
-        // Walk the chain of no-op blocks the true target jumps through.
+        // Walk the chain of blocks the true target jumps through to the false
+        // target. An empty block only forwards the jump, and so does a block
+        // holding nothing but the placeholder the builder left for an empty
+        // branch. Anything else is real code the later passes still need.
+        let mut chain = vec![target];
         let mut current = target;
         let end_of_chain = loop {
             let Some(node_warp) = current.block_warp() else {
@@ -318,7 +331,8 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
             }
 
             let contents = current.block_contents();
-            if !contents.is_empty() && (contents.len() > 1 || !contents[0].is_no_op()) {
+            if !contents.is_empty() && (contents.len() != 1 || !contents[0].is_placeholder_no_op())
+            {
                 return;
             }
 
@@ -329,6 +343,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
             let Some(next) = node_warp.jump_of().and_then(|(_, target)| target) else {
                 return;
             };
+            chain.push(next);
             current = next;
         };
 
@@ -337,10 +352,72 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
             None => return,
         };
         let reaches_false = node_warp.jump_of().and_then(|(_, target)| target);
-        if !reaches_false.same_optional_as(false_target) {
+        if !reaches_false.same_optional_as(Some(false_target)) {
             return;
         }
 
+        // A condition stored in a register is part of an expression the later
+        // passes still assemble, so it keeps the degenerate branch on the
+        // constant `false`. Only a pure comparison, which decided nothing on
+        // its own, is replaced by a fallthrough.
+        if slot.is_some() {
+            self.degenerate_unreachable_branch(blocks, target, end_of_chain, false_target, warp);
+            return;
+        }
+
+        // Only a chain ahead of the walk can be dropped: a block the walk
+        // already passed lives in the fixed list too, and dropping it there
+        // would write it twice.
+        let mut positions = Vec::with_capacity(chain.len());
+        for chained in &chain {
+            let Some(position) = blocks.iter().position(|item| *item == *chained) else {
+                return;
+            };
+            if position <= index {
+                return;
+            }
+            positions.push(position);
+        }
+
+        // The fallthrough has to land on the next block: anything further
+        // would break the lists the later passes walk.
+        let next_live = (index + 1..blocks.len())
+            .map(|position| (position, blocks[position]))
+            .find(|(position, _)| !positions.contains(position))
+            .map(|(_, block)| block);
+        if !next_live.same_optional_as(Some(false_target)) {
+            return;
+        }
+
+        // The branch decided nothing, so the block falls through into where
+        // the false branch went. The condition dies with the warp; the block
+        // keeps its statements.
+        block
+            .borrow_mut()
+            .block_set_flow_to(self.alloc, false_target);
+        if let Node::Block(inner) = &mut *false_target.borrow_mut() {
+            inner.warpins_count -= 1;
+        }
+
+        positions.sort_unstable();
+        for position in positions.into_iter().rev() {
+            blocks.remove(position);
+        }
+    }
+
+    /// Keeps a branch that led nowhere as a branch on the constant `false`.
+    ///
+    /// This is the shape ljd produces, and the expression pass relies on it
+    /// to assemble conditions out of registers: dropping the branch would
+    /// lose the `and` it still merges.
+    fn degenerate_unreachable_branch(
+        &mut self,
+        blocks: &mut Vec<ArenaNode<'a>>,
+        target: ArenaNode<'a>,
+        end_of_chain: ArenaNode<'a>,
+        false_target: ArenaNode<'a>,
+        warp: ArenaNode<'a>,
+    ) {
         let Some(old_index) = blocks.iter().position(|item| *item == end_of_chain) else {
             return;
         };
@@ -351,9 +428,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
         if let Node::Block(inner) = &mut *next_block.borrow_mut() {
             inner.warpins_count += 1;
         }
-        if let Some(reaches_false) = reaches_false
-            && let Node::Block(inner) = &mut *reaches_false.borrow_mut()
-        {
+        if let Node::Block(inner) = &mut *false_target.borrow_mut() {
             inner.warpins_count -= 1;
         }
 
@@ -379,7 +454,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
                 ConditionalWarp {
                     condition: Some(condition),
                     true_target: Some(next_block),
-                    false_target,
+                    false_target: Some(false_target),
                     slot: Some(SLOT_FALSE),
                     meta: Meta::new(warp.borrow().addr().unwrap_or(0), 0),
                 },

@@ -73,6 +73,25 @@ fn unwarp_if_region<'a>(
             ));
         };
 
+        // A block that tail-calls and then jumps to a shared exit is a dead
+        // end, not a branch: the call never comes back, so everything up to
+        // the end is unreachable and is dropped with the body. A plain
+        // `return` does not qualify: the compiler hoists a trailing `return`
+        // to the top of the function, and what follows it is the real code.
+        let returns_tail_call = start
+            .block_last()
+            .and_then(|last| match &*last.borrow() {
+                Node::Return(inner) => inner.returns.list_last(),
+                _ => None,
+            })
+            .is_function_call();
+        if start.block_warp().is_jump() && returns_tail_call {
+            start.borrow_mut().block_set_flow_to(alloc, end);
+            boundaries.push((start_index, end_index.saturating_sub(1)));
+            start_index = end_index;
+            continue;
+        }
+
         let is_end = body
             .last()
             .and_then(|block| block.block_warp())
