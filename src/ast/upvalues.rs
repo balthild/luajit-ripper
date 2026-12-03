@@ -305,7 +305,6 @@ struct Segment<'a> {
 }
 
 fn segments_of(owner: ArenaNode<'_>, slot: u32) -> Option<Vec<Segment<'_>>> {
-    let probe = std::env::var("LJR_SEGDUMP2").is_ok();
     // Every write to the slot, with the address of the statement that holds
     // it. Statements without an address cannot be ordered against a `UCLO`,
     // so any of those means the register is left alone.
@@ -368,13 +367,6 @@ fn segments_of(owner: ArenaNode<'_>, slot: u32) -> Option<Vec<Segment<'_>>> {
     // already returned above. No writes at all is a parameter, which is safe.
     // A single write needs no splitting: the whole function is one segment.
     if writes.len() <= 1 {
-        if probe {
-            std::fs::write(
-                "/tmp/segdump3.txt",
-                format!("fast-path writes={} slot{slot}\n", writes.len()),
-            )
-            .ok();
-        }
         let mut segment = Segment {
             writes: Vec::new(),
             start: 0,
