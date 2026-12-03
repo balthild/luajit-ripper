@@ -179,29 +179,34 @@ fn name_register<'a>(owner: ArenaNode<'a>, slot: u32, name: &'a str) {
 /// Whether register `slot` of `owner` can be named for the whole function.
 ///
 /// A parameter counts as zero writes here, and is safe: nothing later
-/// overwrites the value the closure reads.
+/// overwrites the value the closure reads. A `UCLO` closes every register at
+/// or above its base, so writes on either side of one belong to different
+/// variables: each segment only needs to hold one.
 fn holds_one_variable(owner: ArenaNode<'_>, slot: u32) -> bool {
-    definitions_of(owner, slot) <= 1
+    segments_of(owner, slot).is_some()
 }
 
-/// How many statements of `owner` write to register `slot`.
-fn definitions_of(owner: ArenaNode<'_>, slot: u32) -> usize {
-    let mut count = 0;
+/// One live range of a register per `UCLO` close, as the statements that write
+/// it. `None` means the writes cannot be placed against the closes, or some
+/// segment holds more than one write, so the register is left alone.
+fn segments_of(owner: ArenaNode<'_>, slot: u32) -> Option<Vec<Vec<ArenaNode<'_>>>> {
+    // Every write to the slot, with the address of the statement that holds
+    // it. Statements without an address cannot be ordered against a `UCLO`,
+    // so any of those means the register is left alone.
+    let mut writes: Vec<(u32, ArenaNode<'_>)> = Vec::new();
     let mut stack: Vec<ArenaNode<'_>> = owner.borrow().children();
-
     while let Some(node) = stack.pop() {
         if node.is_function_definition() {
             continue;
         }
 
-        let writes = node.is_assignment_and(|inner| {
+        let writes_here = node.is_assignment_and(|inner| {
             inner
                 .destinations
                 .list_contents()
                 .iter()
                 .any(|destination| writes_slot(*destination, slot))
-        });
-        let introduces = node.is_numeric_for_and(|inner| writes_slot(inner.variable, slot))
+        }) || node.is_numeric_for_and(|inner| writes_slot(inner.variable, slot))
             || node.is_iterator_for_and(|inner| {
                 inner
                     .identifiers
@@ -209,14 +214,55 @@ fn definitions_of(owner: ArenaNode<'_>, slot: u32) -> usize {
                     .iter()
                     .any(|identifier| writes_slot(*identifier, slot))
             });
-
-        if writes || introduces {
-            count += 1;
+        if writes_here {
+            writes.push((node.borrow().addr()?, node));
         }
         stack.extend(node.borrow().children());
     }
 
-    count
+    // Every `UCLO` that closes this slot, by address. A close applies to the
+    // writes strictly after it.
+    let mut closes: Vec<u32> = Vec::new();
+    let mut stack: Vec<ArenaNode<'_>> = owner.borrow().children();
+    while let Some(node) = stack.pop() {
+        if node.is_function_definition() {
+            continue;
+        }
+        if let Node::Block(inner) = &*node.borrow() {
+            for (addr, base) in inner.uclo_closes.iter().copied() {
+                if slot >= base {
+                    closes.push(addr);
+                }
+            }
+            if let Some(warp_node) = inner.warp
+                && let Node::UnconditionalWarp(warp) = &*warp_node.borrow()
+                && let Some(base) = warp.uclo_base
+                && slot >= base
+                && let Some(addr) = warp_node.borrow().addr()
+            {
+                closes.push(addr);
+            }
+        }
+        stack.extend(node.borrow().children());
+    }
+    closes.sort_unstable();
+    closes.dedup();
+
+    // Without an address a write cannot be placed in a segment; that case
+    // already returned above. No writes at all is a parameter, which is safe.
+    let mut segments: Vec<Vec<ArenaNode<'_>>> = vec![Vec::new(); closes.len() + 1];
+    for (addr, node) in writes {
+        let segment = closes.partition_point(|close| *close < addr);
+        segments[segment].push(node);
+    }
+
+    // Every segment must hold at most one write; more means the segments
+    // cannot be told apart, so the register is left alone.
+    if segments.iter().any(|segment| segment.len() > 1) {
+        return None;
+    }
+
+    Some(segments)
 }
 
 fn writes_slot(node: ArenaNode<'_>, slot: u32) -> bool {
