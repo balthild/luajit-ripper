@@ -861,6 +861,7 @@ mod tests {
             alloc,
             Node::NoOp(ArenaBox::new_in(
                 NoOp {
+                    is_placeholder: false,
                     meta: Meta::default(),
                 },
                 &alloc,

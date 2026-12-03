@@ -475,7 +475,13 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
             },
             &alloc,
         )),
-        Node::NoOp(inner) => Node::NoOp(ArenaBox::new_in(NoOp { meta: inner.meta }, &alloc)),
+        Node::NoOp(inner) => Node::NoOp(ArenaBox::new_in(
+            NoOp {
+                is_placeholder: inner.is_placeholder,
+                meta: inner.meta,
+            },
+            &alloc,
+        )),
         Node::EndWarp(inner) => Node::EndWarp(ArenaBox::new_in(
             EndWarp {
                 target: inner.target,
@@ -883,6 +889,14 @@ pub trait NodeBlockExt<'a>: AsNode<'a> {
     fn block_is_loop(&self) -> bool {
         let node = self.as_node();
         matches!(node.as_deref(), Some(Node::Block(inner)) if inner.is_loop)
+    }
+
+    /// Whether a node is a placeholder for an empty branch the compiler left
+    /// behind, rather than an empty statement. Only the builder marks these;
+    /// anything else is real and must be kept.
+    fn is_placeholder_no_op(&self) -> bool {
+        let node = self.as_node();
+        matches!(node.as_deref(), Some(Node::NoOp(inner)) if inner.is_placeholder)
     }
 }
 

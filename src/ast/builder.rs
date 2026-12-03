@@ -613,6 +613,7 @@ impl<'a> Builder<'a> {
 
     fn create_no_op(&self, addr: u32, block: ArenaNode<'a>) {
         let statement = self.node(Node::NoOp(self.payload(NoOp {
+            is_placeholder: true,
             meta: Meta::new(addr, self.line_of(addr)),
         })));
         if let Node::Block(inner) = &mut *block.borrow_mut() {

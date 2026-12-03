@@ -868,6 +868,12 @@ pub enum UnconditionalWarpKind {
 /// A no-op, used as a placeholder for empty blocks.
 #[derive(Debug)]
 pub struct NoOp {
+    /// Whether this marks an empty branch the compiler left behind, rather
+    /// than an empty statement in the source. `JMP` to the very next
+    /// instruction compiles to a block that holds nothing; the branch it
+    /// stands for decides nothing, and later passes may look through it.
+    /// Anything else is a real (if empty) statement and must be kept.
+    pub is_placeholder: bool,
     pub meta: Meta,
 }
 
