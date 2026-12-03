@@ -832,6 +832,12 @@ pub struct Block<'a> {
     pub warpins_count: u32,
     /// Whether the block contains a loop marker instruction.
     pub is_loop: bool,
+    /// Every `UCLO` inside the block, as `(address, base)`.
+    ///
+    /// A non-branching `UCLO` is not a block boundary, so it leaves no warp
+    /// behind; without this list its register closing would be invisible.
+    /// The addresses are instruction addresses, in increasing order.
+    pub uclo_closes: ArenaVec<'a, (u32, u32)>,
     pub contents: ArenaVec<'a, ArenaNode<'a>>,
     pub warp: Option<ArenaNode<'a>>,
     /// Only the marks are used; a block has no address of its own.
@@ -851,6 +857,7 @@ impl<'a> Block<'a> {
             last_body_address: last_address,
             warpins_count: 0,
             is_loop: false,
+            uclo_closes: ArenaVec::new_in(&alloc),
             contents: ArenaVec::new_in(&alloc),
             warp: None,
             meta: Meta::default(),

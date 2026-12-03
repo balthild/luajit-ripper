@@ -211,6 +211,15 @@ impl<'a> Builder<'a> {
                 continue;
             }
 
+            // A `UCLO` inside the block closes registers without leaving a
+            // statement behind; recording where lets later passes tell a
+            // reused register apart from one variable written twice.
+            if instruction.op == Opcode::UCLO
+                && let Node::Block(inner) = &mut *block.borrow_mut()
+            {
+                inner.uclo_closes.push((addr, instruction.a));
+            }
+
             if let Some((statement, marked)) = self.build_statement(addr, instruction)? {
                 let meta = Meta::new(addr, self.line_of(addr));
                 for element in marked.iter().copied().chain(std::iter::once(statement)) {

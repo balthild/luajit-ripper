@@ -825,6 +825,7 @@ fn unwarp_expressions_pack<'a>(
                         last_body_address: 0,
                         warpins_count: blocks[start_index + 1].block_warpins(),
                         is_loop: false,
+                        uclo_closes: ArenaVec::new_in(&alloc),
                         contents: ArenaVec::from_iter_in([], &alloc),
                         warp: blocks[end_index - 1].block_warp(),
                         meta: Meta::default(),

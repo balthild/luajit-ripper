@@ -450,6 +450,7 @@ fn create_next_block<'a>(alloc: &'a Allocator, original: ArenaNode<'a>) -> Arena
                 last_body_address: last_address + 1,
                 warpins_count,
                 is_loop: false,
+                uclo_closes: ArenaVec::new_in(&alloc),
                 contents: ArenaVec::from_iter_in([], &alloc),
                 warp: None,
                 meta: Meta::default(),

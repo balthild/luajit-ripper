@@ -430,6 +430,7 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
                 last_body_address: inner.last_body_address,
                 warpins_count: inner.warpins_count,
                 is_loop: inner.is_loop,
+                uclo_closes: ArenaVec::from_iter_in(inner.uclo_closes.iter().copied(), &alloc),
                 contents: ArenaVec::from_iter_in(list(&inner.contents), &alloc),
                 warp: inner.warp,
                 meta: inner.meta,
