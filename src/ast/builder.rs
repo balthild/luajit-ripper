@@ -460,6 +460,7 @@ impl<'a> Builder<'a> {
                 kind: UnconditionalWarpKind::Flow,
                 target: Some(original_true_target),
                 is_uclo: false,
+                uclo_base: None,
                 meta: Meta::new(last_addr, 0),
             })));
             if let Node::Block(inner) = &mut *block.borrow_mut() {
@@ -508,6 +509,7 @@ impl<'a> Builder<'a> {
                 kind: UnconditionalWarpKind::Jump,
                 target: Some(target),
                 is_uclo,
+                uclo_base: is_uclo.then_some(instruction.a),
                 meta: Meta::default(),
             }))),
         )
@@ -591,6 +593,7 @@ impl<'a> Builder<'a> {
                 kind: UnconditionalWarpKind::Flow,
                 target: Some(target),
                 is_uclo: false,
+                uclo_base: None,
                 meta: Meta::default(),
             }))),
         )

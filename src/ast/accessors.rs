@@ -550,6 +550,7 @@ mod tests {
                     kind,
                     target: None,
                     is_uclo: false,
+                    uclo_base: None,
                     meta: Meta::default(),
                 },
                 &alloc,

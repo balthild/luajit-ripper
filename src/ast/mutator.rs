@@ -455,6 +455,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
                     kind: UnconditionalWarpKind::Flow,
                     target: false_target,
                     is_uclo: false,
+                    uclo_base: None,
                     meta: Meta::default(),
                 },
                 &self.alloc,

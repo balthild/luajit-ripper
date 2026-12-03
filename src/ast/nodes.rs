@@ -893,6 +893,12 @@ pub struct UnconditionalWarp<'a> {
     pub kind: UnconditionalWarpKind,
     pub target: Option<ArenaNode<'a>>,
     pub is_uclo: bool,
+    /// First register the `UCLO` closes, if this warp is one.
+    ///
+    /// LuaJIT closes every upvalue at or above this register before jumping,
+    /// which ends the live range of whatever the registers held. Only the
+    /// builder fills this in; the later passes never rewrite it.
+    pub uclo_base: Option<u32>,
     pub meta: Meta,
 }
 
