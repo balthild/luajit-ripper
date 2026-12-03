@@ -170,3 +170,34 @@ fn a_register_condition_keeps_its_degenerate_branch() {
     assert!(text.contains("return 1"), "{text}");
     assert!(text.contains("return 2"), "{text}");
 }
+
+#[test]
+fn a_join_inside_the_body_is_not_an_else() {
+    let Some(luajit) = support::luajit() else {
+        eprintln!("luajit not found, skipping");
+        return;
+    };
+
+    // Both arms of `a and b` meet at the block that follows them when the
+    // `else` is a single block the `then` falls into. The join is not a
+    // second branch, so the `else` stays empty instead of swallowing it.
+    // A plain `and` with a real `else` must keep both branches.
+    let source = concat!(
+        "local function f(a, b)\n",
+        "\tif a and b then\n",
+        "\t\treturn 1\n",
+        "\telse\n",
+        "\t\treturn 2\n",
+        "\tend\n",
+        "end\n",
+        "return f\n",
+    );
+    let text = decompile(&luajit, "and_else", source);
+
+    assert!(
+        text.contains("if a and b then"),
+        "the condition has to survive: {text}"
+    );
+    assert!(text.contains("return 1"), "{text}");
+    assert!(text.contains("return 2"), "{text}");
+}

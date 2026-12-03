@@ -248,7 +248,19 @@ fn unwarp_if_statement<'a>(
         )),
     );
 
-    if !false_target.same_as(end) && !false_target.same_as(topmost_end) {
+    // A `false` target that the `then` branch falls straight into is not an
+    // `else` at all: both arms meet there, so there is no second branch and
+    // the block stays part of the body.
+    let else_start_index = body.iter().position(|item| *item == false_target);
+    let falls_into_false = else_start_index
+        .and_then(|index| body[..index].last())
+        .and_then(|block| block.block_warp())
+        .filter(|warp| warp.is_unconditional_warp())
+        .and_then(|warp| warp.target(false))
+        .same_optional_as(Some(false_target));
+    let false_is_join = else_start_index == Some(body.len().saturating_sub(1)) && falls_into_false;
+
+    if !false_is_join && !false_target.same_as(end) && !false_target.same_as(topmost_end) {
         // There is an `else` branch.
         let else_start_index = body
             .iter()
@@ -462,7 +474,24 @@ fn search_expression_end<'a>(
 
     match (false_target, expression_end) {
         (Some(false_target), Some(expression_end)) => Ok((false_target, expression_end)),
-        _ => Err(internal("an if condition does not leave through a branch")),
+        // Every block of the condition leaves through the same block, which
+        // is not a way out of the region: both arms meet there, so the whole
+        // condition ends where they join.
+        _ => {
+            let mut joined: Option<ArenaNode<'a>> = None;
+            for block in expression {
+                let target = block.block_warp().and_then(|warp| warp.target(true));
+                match (joined, target) {
+                    (None, Some(target)) => joined = Some(target),
+                    (Some(current), Some(target)) if current.same_as(target) => {}
+                    _ => return Err(internal("an if condition does not leave through a branch")),
+                }
+            }
+            match joined {
+                Some(false_target) => Ok((false_target, expression.len())),
+                None => Err(internal("an if condition does not leave through a branch")),
+            }
+        }
     }
 }
 
