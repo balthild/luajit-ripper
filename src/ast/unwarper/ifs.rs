@@ -58,6 +58,31 @@ fn unwarp_if_region<'a>(
                 continue;
             }
 
+            // An end warp only marks where a region stops: it never opens
+            // one. Letting it through would cut an empty body for it and fail
+            // on the missing warp.
+            if borrowed.is_end_warp() {
+                start_index += 1;
+                continue;
+            }
+
+            // A placeholder left by an empty branch only forwards into the
+            // block after it: it is the `then` of the branch above, not a
+            // branch of its own. It is emptied into a fallthrough so the later
+            // passes can stitch it away; its job is done once the condition
+            // above has been compiled.
+            if borrowed.is_jump()
+                && start.block_contents().len() == 1
+                && start.block_contents()[0].is_placeholder_no_op()
+            {
+                if let Some(target) = start.block_warp().and_then(|warp| warp.target(false)) {
+                    start.borrow_mut().block_set_flow_to(alloc, target);
+                    start.borrow_mut().block_set_contents(alloc, []);
+                }
+                start_index += 1;
+                continue;
+            }
+
             if borrowed.is_jump() {
                 // A jump opening with `slot = false` followed by a block that
                 // only assigns `true` is a leftover from an expression in an
@@ -250,15 +275,20 @@ fn unwarp_if_statement<'a>(
 
     // A `false` target that the `then` branch falls straight into is not an
     // `else` at all: both arms meet there, so there is no second branch and
-    // the block stays part of the body.
+    // the block stays part of the body. A `then` that runs into an end warp
+    // counts too: it falls through to the exit.
     let else_start_index = body.iter().position(|item| *item == false_target);
-    let falls_into_false = else_start_index
+    let then_out = else_start_index
         .and_then(|index| body[..index].last())
-        .and_then(|block| block.block_warp())
+        .and_then(|block| block.block_warp());
+    let falls_into_false = then_out
+        .as_ref()
         .filter(|warp| warp.is_unconditional_warp())
         .and_then(|warp| warp.target(false))
         .same_optional_as(Some(false_target));
-    let false_is_join = else_start_index == Some(body.len().saturating_sub(1)) && falls_into_false;
+    let falls_into_end = then_out.as_ref().is_end_warp();
+    let false_is_join = else_start_index == Some(body.len().saturating_sub(1))
+        && (falls_into_false || falls_into_end);
 
     if !false_is_join && !false_target.same_as(end) && !false_target.same_as(topmost_end) {
         // There is an `else` branch.
