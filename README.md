@@ -24,7 +24,7 @@ luajit-ripper --input <dir of dumps> --output <dir> [...OPTIONS]
 #### Options
 
 | Option | Effect |
-| --- | --- |
+| - | - |
 | `-i`, `--input <PATH>` | The path to the dump or a directory of dumps. |
 | `-o`, `--output <PATH>` | The path to the output. If left out, a single dump goes to stdout. Required when the input is a directory. |
 | `--module-structure` | For directory input, use the chunk name (such as `@modules/a/b/c.lua`) as the path in the output directory. A dump whose chunk name is missing or invalid will keep the relative path of the input file. |
@@ -65,7 +65,7 @@ print!("{}", listing::dump(&chunk));
 ```
 
 | Module | What it does |
-| --- | --- |
+| - | - |
 | `bytecode` | Parses the dump into prototypes, instructions and constants. |
 | `listing` | Renders the parsed dump as a disassembly, byte for byte what `luajit -bl` writes. |
 | `ast` | Builds a control flow graph and rewrites it back into structured statements. |
@@ -76,7 +76,7 @@ print!("{}", listing::dump(&chunk));
 `Options` is what changes the output; `decompile_ast` takes the same options when the graph is being driven by hand.
 
 | Field | Default | Effect |
-| --- | --- | --- |
+| - | - | - |
 | `indent` | `Indent::Tabs` | Tabs, or a chosen number of spaces. |
 | `bitop_style` | `BitOpStyle::Operator` | `a & b`, or `bit.band(a, b)`. |
 | `on_function_error` | `OnFunctionError::Fail` | Stop at the first region that cannot be structured, or recover it. |
@@ -98,8 +98,8 @@ The corpus tests read a directory of dumps from `LJR_CORPUS` and check a random 
 
 Rebuilding source from bytecode is not always possible, because a jump target does not record which construct produced it. Two shapes of input fall outside what the passes can recover:
 
-* A branch whose two arms only meet again through a chain of empty jumps cannot be told from straight line code.
-* A few graphs come back as statements Lua will not parse, such as a `return` that ends up in front of the statements that follow it. Nothing detects this, so the result has to be compiled to be sure of it.
+- A branch whose two arms only meet again through a chain of empty jumps cannot be told from straight line code.
+- A few graphs come back as statements Lua will not parse, such as a `return` that ends up in front of the statements that follow it. Nothing detects this, so the result has to be compiled to be sure of it.
 
 Both are inherited from the original decompiler.
 

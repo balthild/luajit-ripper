@@ -1,0 +1,33 @@
+{
+    "excludes": [
+        "!/.vscode",
+        "*.lock",
+    ],
+
+    "useTabs": false,
+    "indentWidth": 4,
+    "lineWidth": 100,
+    "newLineKind": "lf",
+
+    "json": {
+        "trailingCommas": "jsonc",
+        "jsonTrailingCommaFiles": [
+            "dprint.json",
+            ".vscode/*.json",
+        ],
+    },
+
+    "markdown": {
+        "textWrap": "always",
+        "table.cellPadding": "space",
+        "overrides": {
+            "files": ["README.md"],
+            "textWrap": "never",
+        },
+    },
+
+    "plugins": [
+        "npm:@dprint/json@0.25.2",
+        "npm:@dprint/markdown@0.28.2",
+    ],
+}
