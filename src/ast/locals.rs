@@ -274,13 +274,16 @@ impl<'a> Visitor<'a> for LocalsMarker<'a> {
 
 // MARK: marking definitions
 
-struct DefinitionsState {
+struct DefinitionsState<'a> {
     /// For every register, the variable it holds, if one is known.
-    known_locals: HashMap<u32, Option<u32>>,
+    ///
+    /// The name is part of the key: a register reused for another variable
+    /// after a `UCLO` close holds a different variable under the same slot.
+    known_locals: HashMap<(u32, Option<&'a str>), Option<u32>>,
     addr: u32,
 }
 
-impl DefinitionsState {
+impl<'a> DefinitionsState<'a> {
     fn new() -> Self {
         DefinitionsState {
             known_locals: HashMap::new(),
@@ -291,7 +294,7 @@ impl DefinitionsState {
 
 struct LocalDefinitionsMarker<'a> {
     alloc: &'a Allocator,
-    states: Vec<DefinitionsState>,
+    states: Vec<DefinitionsState<'a>>,
     path: Vec<ArenaNode<'a>>,
 }
 
@@ -304,7 +307,7 @@ impl<'a> LocalDefinitionsMarker<'a> {
         }
     }
 
-    fn state(&mut self) -> &mut DefinitionsState {
+    fn state(&mut self) -> &mut DefinitionsState<'a> {
         self.states
             .last_mut()
             .expect("a function is always entered")
@@ -315,15 +318,18 @@ impl<'a> LocalDefinitionsMarker<'a> {
     /// Returns whether the same variable was already living there, which means
     /// the assignment writes to a local instead of declaring one.
     fn update_known_locals(&mut self, local: ArenaNode<'a>, addr: u32) -> bool {
-        let (slot, end_addr) = {
+        let (slot, name, end_addr) = {
             let borrowed = local.borrow();
             let Node::Identifier(identifier) = &*borrowed else {
                 return false;
             };
-            (identifier.slot, identifier.local_end)
+            (identifier.slot, identifier.name, identifier.local_end)
         };
 
-        let previous = self.state().known_locals.insert(slot, end_addr);
+        // A register reused for another variable after a `UCLO` close holds a
+        // different variable under the same slot; only the same name counts
+        // as the same variable.
+        let previous = self.state().known_locals.insert((slot, name), end_addr);
 
         match previous.flatten() {
             Some(end) => end > addr,

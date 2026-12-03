@@ -20,6 +20,7 @@ use oxc_allocator::Allocator;
 
 use super::ext::*;
 use super::nodes::*;
+use super::traverse::Visitor;
 use crate::bytecode::DebugInfo;
 use crate::bytecode::constants::{PROTO_UV_LOCAL, PROTO_UV_MASK};
 
@@ -51,22 +52,47 @@ fn link<'a>(alloc: &'a Allocator, function: ArenaNode<'a>, ancestors: &mut Vec<A
             if let Some(name) = debug.upvalue_name(index)
                 && !has_debug_info(owner)
             {
-                name_register(owner, slot, name);
+                name_register(owner, slot, &[(0, name)]);
             }
             continue;
         }
 
         // The owner names its own registers, so no name here would agree with
         // it; leaving the pair alone keeps the old output.
-        if has_debug_info(owner) || !holds_one_variable(owner, slot) {
+        if has_debug_info(owner) {
+            continue;
+        }
+        let Some(segments) = segments_of(owner, slot) else {
+            continue;
+        };
+        if segments.is_empty() {
             continue;
         }
 
-        // Two enclosing functions can each capture a register of the same
-        // number, so the level keeps the names apart.
-        let name = alloc.alloc_str(&format!("captured{level}_{slot}"));
-        name_upvalue(function, index, name);
-        name_register(owner, slot, name);
+        // Every segment gets its own name, so that reuses of one register do
+        // not share one. The closure itself takes the name of the segment it
+        // is created in.
+        let created = creation_addr(owner, function);
+        let mut names: Vec<(u32, &'a str)> = Vec::new();
+        let mut closure_segment = 0usize;
+        for (segment_index, segment) in segments.iter().enumerate() {
+            let name = alloc.alloc_str(&format!("captured{level}_{slot}_{segment_index}"));
+            // The write address, or the segment start when the segment holds
+            // no write of its own (a parameter, or a segment only read from).
+            let write = segment
+                .writes
+                .iter()
+                .filter_map(|node| node.borrow().addr())
+                .min()
+                .unwrap_or(segment.start);
+            names.push((write, name));
+            if created.is_some_and(|addr| addr >= segment.start && addr < segment.end) {
+                closure_segment = segment_index;
+            }
+        }
+        names.sort_by_key(|(addr, _)| *addr);
+        name_upvalue(function, index, names[closure_segment].1);
+        name_register(owner, slot, &names);
     }
 
     ancestors.push(function);
@@ -74,6 +100,38 @@ fn link<'a>(alloc: &'a Allocator, function: ArenaNode<'a>, ancestors: &mut Vec<A
         link(alloc, child, ancestors);
     }
     ancestors.pop();
+}
+
+/// The address of the statement that creates `child` inside `owner`, if one
+/// holds it.
+///
+/// A closure is created by an `FNEW` instruction, which builds a function
+/// definition inline: the assignment that holds the new function is where
+/// the closure starts capturing. Its address decides which live range of a
+/// reused register the closure sees.
+fn creation_addr<'a>(owner: ArenaNode<'a>, child: ArenaNode<'a>) -> Option<u32> {
+    let mut stack: Vec<ArenaNode<'_>> = owner.borrow().children();
+    while let Some(node) = stack.pop() {
+        if node.is_function_definition() {
+            if node.same_as(child) {
+                // The creation itself has no address of its own; the caller
+                // treats a missing one as the earliest code.
+                return None;
+            }
+            continue;
+        }
+        if node.is_assignment() {
+            let mut inner: Vec<ArenaNode<'_>> = vec![node];
+            while let Some(current) = inner.pop() {
+                if current.same_as(child) {
+                    return node.borrow().addr();
+                }
+                inner.extend(current.borrow().children());
+            }
+        }
+        stack.extend(node.borrow().children());
+    }
+    None
 }
 
 // MARK: resolving
@@ -156,40 +214,98 @@ fn name_upvalue<'a>(function: ArenaNode<'a>, index: u32, name: &'a str) {
     }
 }
 
-/// Turns every use of register `slot` in `owner` into a named local.
+/// Turns the uses of register `slot` in `owner` into named locals.
 ///
-/// The caller has checked that at most one statement writes it, so the end
-/// address can be the end of the function.
-fn name_register<'a>(owner: ArenaNode<'a>, slot: u32, name: &'a str) {
-    let found = collect(owner, &mut |node| {
-        node.is_identifier_and(|identifier| {
-            identifier.kind == IdentifierKind::Slot && identifier.slot == slot
-        })
-    });
-
-    for node in found {
-        if let Node::Identifier(identifier) = &mut *node.borrow_mut() {
-            identifier.kind = IdentifierKind::Local;
-            identifier.name = Some(name);
-            identifier.local_end = Some(u32::MAX);
+/// `names` pairs each segment's first write address with its name. A
+/// reference belongs to the segment holding the write it reads: the closest
+/// write at or before it. Without an address, or without any write before
+/// it, there is nothing to name it after, so it is left alone.
+fn name_register<'a>(owner: ArenaNode<'a>, slot: u32, names: &[(u32, &'a str)]) {
+    struct Namer<'a> {
+        slot: u32,
+        names: Vec<(u32, &'a str)>,
+        path: Vec<ArenaNode<'a>>,
+    }
+    impl<'a> Visitor<'a> for Namer<'a> {
+        fn visit(&mut self, node: ArenaNode<'a>) -> bool {
+            // The owner itself is entered, but nested functions are not:
+            // their registers belong to a different scope.
+            let nested = node.is_function_definition() && !self.path.is_empty();
+            self.path.push(node);
+            if nested {
+                self.path.pop();
+                return false;
+            }
+            if node.is_identifier_and(|identifier| {
+                identifier.kind == IdentifierKind::Slot && identifier.slot == self.slot
+            }) {
+                // The nearest addressed ancestor owns this reference: a bare
+                // identifier carries no address of its own.
+                let addr = self
+                    .path
+                    .iter()
+                    .rev()
+                    .filter_map(|ancestor| ancestor.borrow().addr())
+                    .next();
+                // A read belongs to the segment holding the write it reads:
+                // the closest write at or before it. Without an address, or
+                // without any write before it, there is nothing to name it
+                // after, so it is left alone.
+                if let Some(addr) = addr {
+                    let segment = self
+                        .names
+                        .iter()
+                        .rfind(|(write, _)| *write <= addr)
+                        .map(|(_, name)| *name);
+                    if let Some(name) = segment
+                        && let Node::Identifier(identifier) = &mut *node.borrow_mut()
+                    {
+                        identifier.kind = IdentifierKind::Local;
+                        identifier.name = Some(name);
+                        identifier.local_end = Some(u32::MAX);
+                    }
+                }
+            }
+            true
+        }
+        fn leave(&mut self, node: ArenaNode<'a>) {
+            let _ = self.path.pop();
+            let _ = node;
         }
     }
+
+    let names = names.to_vec();
+    owner.traverse(&mut Namer {
+        slot,
+        names,
+        path: Vec::new(),
+    });
 }
 
-/// Whether register `slot` of `owner` can be named for the whole function.
+/// Whether register `slot` of `owner` can be named.
 ///
-/// A parameter counts as zero writes here, and is safe: nothing later
-/// overwrites the value the closure reads. A `UCLO` closes every register at
-/// or above its base, so writes on either side of one belong to different
-/// variables: each segment only needs to hold one.
+/// A `UCLO` closes every register at or above its base, so writes on either
+/// side of one belong to different variables. Each segment must hold at most
+/// one write, and the caller names every segment of its own.
 fn holds_one_variable(owner: ArenaNode<'_>, slot: u32) -> bool {
     segments_of(owner, slot).is_some()
 }
 
-/// One live range of a register per `UCLO` close, as the statements that write
-/// it. `None` means the writes cannot be placed against the closes, or some
-/// segment holds more than one write, so the register is left alone.
-fn segments_of(owner: ArenaNode<'_>, slot: u32) -> Option<Vec<Vec<ArenaNode<'_>>>> {
+/// One live range of a register, cut at the `UCLO`s that close it.
+///
+/// `start` is the first address the segment covers (the close that opens it,
+/// or `0` for the first one); `end` is the first address past it (the next
+/// close, or `u32::MAX` for the last one). `None` means the writes cannot be
+/// placed against the closes, or some segment holds more than one write, so
+/// the register is left alone.
+struct Segment<'a> {
+    writes: Vec<ArenaNode<'a>>,
+    start: u32,
+    end: u32,
+}
+
+fn segments_of(owner: ArenaNode<'_>, slot: u32) -> Option<Vec<Segment<'_>>> {
+    let probe = std::env::var("LJR_SEGDUMP2").is_ok();
     // Every write to the slot, with the address of the statement that holds
     // it. Statements without an address cannot be ordered against a `UCLO`,
     // so any of those means the register is left alone.
@@ -250,15 +366,49 @@ fn segments_of(owner: ArenaNode<'_>, slot: u32) -> Option<Vec<Vec<ArenaNode<'_>>
 
     // Without an address a write cannot be placed in a segment; that case
     // already returned above. No writes at all is a parameter, which is safe.
-    let mut segments: Vec<Vec<ArenaNode<'_>>> = vec![Vec::new(); closes.len() + 1];
+    // A single write needs no splitting: the whole function is one segment.
+    if writes.len() <= 1 {
+        if probe {
+            std::fs::write(
+                "/tmp/segdump3.txt",
+                format!("fast-path writes={} slot{slot}\n", writes.len()),
+            )
+            .ok();
+        }
+        let mut segment = Segment {
+            writes: Vec::new(),
+            start: 0,
+            end: u32::MAX,
+        };
+        for (_, node) in writes {
+            segment.writes.push(node);
+        }
+        return Some(vec![segment]);
+    }
+    let mut ranges: Vec<(u32, u32)> = Vec::with_capacity(closes.len() + 1);
+    let mut start = 0u32;
+    for close in &closes {
+        ranges.push((start, *close));
+        start = *close;
+    }
+    ranges.push((start, u32::MAX));
+
+    let mut segments: Vec<Segment<'_>> = ranges
+        .into_iter()
+        .map(|(start, end)| Segment {
+            writes: Vec::new(),
+            start,
+            end,
+        })
+        .collect();
     for (addr, node) in writes {
         let segment = closes.partition_point(|close| *close < addr);
-        segments[segment].push(node);
+        segments[segment].writes.push(node);
     }
 
     // Every segment must hold at most one write; more means the segments
     // cannot be told apart, so the register is left alone.
-    if segments.iter().any(|segment| segment.len() > 1) {
+    if segments.iter().any(|segment| segment.writes.len() > 1) {
         return None;
     }
 
