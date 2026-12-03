@@ -510,6 +510,8 @@ impl<'a> Builder<'a> {
                 target: Some(target),
                 is_uclo,
                 uclo_base: is_uclo.then_some(instruction.a),
+                // A warp is not a statement: giving it an address would move
+                // the points where locals are named.
                 meta: Meta::default(),
             }))),
         )
@@ -588,12 +590,18 @@ impl<'a> Builder<'a> {
         } else {
             0
         };
+        // A non-branching `UCLO` still closes registers, so its base is kept
+        // even though it is not a UCLO return. `is_uclo` stays false: that
+        // flag is only for the return rewriting in `note_uclo_return`.
+        let uclo_base = (instruction.op == Opcode::UCLO).then_some(instruction.a);
         Ok(
             self.node(Node::UnconditionalWarp(self.payload(UnconditionalWarp {
                 kind: UnconditionalWarpKind::Flow,
                 target: Some(target),
                 is_uclo: false,
-                uclo_base: None,
+                uclo_base,
+                // A warp is not a statement: giving it an address would move
+                // the points where locals are named.
                 meta: Meta::default(),
             }))),
         )
