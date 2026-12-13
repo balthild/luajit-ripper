@@ -4,7 +4,7 @@
 //! A LuaJIT 2.1 bytecode decompiler.
 //!
 //! The crate turns a raw LuaJIT bytecode dump into readable Lua source. It is
-//! organised as a pipeline of independent stages, each of which is usable on
+//! organized as a pipeline of independent stages, each of which is usable on
 //! its own:
 //!
 //! * [`bytecode`] parses the binary dump into prototypes, instructions and

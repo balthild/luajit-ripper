@@ -1367,7 +1367,7 @@ fn recheck_unsafe_cases<'a>(
 
 /// Marks the calls that are really method calls.
 ///
-/// The compiler passes the receiver as the first argument; recognising it lets
+/// The compiler passes the receiver as the first argument; recognizing it lets
 /// the slot handling drop that argument and inline a register that would
 /// otherwise have too many references.
 struct SimplifyVisitor<'a, 'c> {

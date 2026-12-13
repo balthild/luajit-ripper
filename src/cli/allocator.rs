@@ -9,7 +9,7 @@
 //!
 //! * A thread local static does not have to be `Sync`, so the cell can be a
 //!   plain `RefCell` instead of a lock.
-//! * The initialiser only has to be a constant expression. `LazyCell::new` is a
+//! * The initializer only has to be a constant expression. `LazyCell::new` is a
 //!   `const fn` and a closure that captures nothing is a function pointer, so
 //!   the cell can be built in a static without any `unsafe` code.
 

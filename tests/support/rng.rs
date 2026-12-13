@@ -3,7 +3,7 @@
 //! Picking a few dumps out of a corpus is not a security decision, so a small
 //! generator with no state to speak of is enough. SplitMix64 is the obvious fit:
 //! each step adds a constant and then avalanches it, which is what keeps
-//! neighbouring seeds unrelated.
+//! neighboring seeds unrelated.
 
 /// A SplitMix64 generator.
 ///

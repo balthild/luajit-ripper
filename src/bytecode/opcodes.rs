@@ -3,7 +3,7 @@
 //! The numbering follows the current LuaJIT 2.1 opcode enum, i.e. the bit
 //! operators occupy `0x59..=0x5F` and the function headers live at
 //! `0x60..=0x67`. The function headers are never stored in a dump (the reader
-//! synthesises them), but keeping them in the table matches LuaJIT exactly and
+//! synthesizes them), but keeping them in the table matches LuaJIT exactly and
 //! makes `[JI]FUNC*` decoding well defined.
 
 // MARK: opcode table
@@ -249,7 +249,7 @@ impl Opcode {
         matches!(self, TGETV | TGETS | TGETB | TGETR)
     }
 
-    /// Plain call opcodes, including the multi-result and tail call flavours.
+    /// Plain call opcodes, including the multi-result and tail call flavors.
     pub fn is_call(self) -> bool {
         matches!(self, CALLM | CALL | CALLMT | CALLT)
     }

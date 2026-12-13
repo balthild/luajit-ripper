@@ -21,7 +21,7 @@ use crate::bytecode::DebugInfo;
 /// Where a node came from in the bytecode.
 ///
 /// `addr` is the instruction address and `line` the source line; both are `0`
-/// when unknown (instruction `0` is the synthesised function header and line
+/// when unknown (instruction `0` is the synthesized function header and line
 /// `0` does not exist in a real source file).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Meta {
@@ -165,7 +165,7 @@ impl<'a> Node<'a> {
     /// Only statements, the root of the expression an assignment computes, the
     /// warp of a block and placeholder nodes carry one, mirroring the `_addr`
     /// attribute ljd assigns while building the AST. Address `0` is the
-    /// synthesised function header and is never attached to a node, so it is
+    /// synthesized function header and is never attached to a node, so it is
     /// reported as "no address".
     pub fn addr(&self) -> Option<u32> {
         let addr = self.meta()?.addr;
@@ -1053,7 +1053,7 @@ pub struct ConditionalWarp<'a> {
     ///
     /// A comparison leaves the condition in no register at all, so this is
     /// `None` for those; the passes use the distinction to tell a condition
-    /// that was materialised into a slot from one that was not.
+    /// that was materialized into a slot from one that was not.
     pub slot: Option<u32>,
     pub meta: Meta,
 }

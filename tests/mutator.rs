@@ -122,7 +122,7 @@ fn an_empty_branch_on_a_pure_comparison_leaves_no_degenerate_branch() {
 
     // An empty `then` and `else` leave the comparison with nowhere to go, so
     // the branch is dropped and the code after it stays where it is. A
-    // compiler that optimises the empty branches away produces no chain at
+    // compiler that optimizes the empty branches away produces no chain at
     // all; this pins the shape it does produce.
     let source = concat!(
         "local function f(a)\n",

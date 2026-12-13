@@ -6,7 +6,7 @@
 //! `a and b` evaluates `a` and jumps past `b` when `a` is false, while `a or b`
 //! jumps past `b` when `a` is true. What is left in the graph is a small region
 //! with a true terminator, a false terminator and an end, which this pass
-//! recognises and turns back into an expression.
+//! recognizes and turns back into an expression.
 //!
 //! The terminator of a region is the block it leaves through when the
 //! expression succeeds or fails. The last block of a region is special: both of
@@ -1151,7 +1151,7 @@ pub(super) fn compile_expression<'a>(
 
     let explicit = make_explicit_subexpressions(&parts);
     let expression = assemble_expression(alloc, &explicit)?;
-    Ok(optimise_expression(alloc, expression))
+    Ok(optimize_expression(alloc, expression))
 }
 
 // MARK: folding expressions
@@ -1160,11 +1160,11 @@ pub(super) fn compile_expression<'a>(
 ///
 /// `1 + (2 + 3)` and `(1 + 2) + 3` mean the same thing for a commutative
 /// operator, and the second one is written without brackets.
-fn optimise_expression<'a>(alloc: &'a Allocator, expression: ArenaNode<'a>) -> ArenaNode<'a> {
-    optimise_expression_skipping(alloc, expression, None)
+fn optimize_expression<'a>(alloc: &'a Allocator, expression: ArenaNode<'a>) -> ArenaNode<'a> {
+    optimize_expression_skipping(alloc, expression, None)
 }
 
-fn optimise_expression_skipping<'a>(
+fn optimize_expression_skipping<'a>(
     alloc: &'a Allocator,
     expression: ArenaNode<'a>,
     skip: Option<BinaryOperatorKind>,
@@ -1174,11 +1174,11 @@ fn optimise_expression_skipping<'a>(
         _ => return expression,
     };
 
-    let left = optimise_expression_skipping(alloc, left, Some(kind));
-    let right = optimise_expression_skipping(alloc, right, Some(kind));
+    let left = optimize_expression_skipping(alloc, left, Some(kind));
+    let right = optimize_expression_skipping(alloc, right, Some(kind));
     set_operator_operands(expression, left, right);
 
-    // A node that is already being reorganised keeps its shape.
+    // A node that is already being reorganized keeps its shape.
     if skip == Some(kind) {
         return expression;
     }

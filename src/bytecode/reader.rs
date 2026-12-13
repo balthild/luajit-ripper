@@ -245,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn uint_honours_endianness() {
+    fn uint_honors_endianness() {
         let mut reader = Reader::new(&[0x01, 0x02, 0x03, 0x04]);
         assert_eq!(reader.read_uint(4).unwrap(), 0x0403_0201);
 

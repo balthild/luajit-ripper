@@ -390,7 +390,7 @@ fn find_branching_end<'a>(blocks: &[ArenaNode<'a>]) -> Option<ArenaNode<'a>> {
 impl<'a> ArenaNode<'a> {
     /// Whether the last thing this block does is test a constant.
     ///
-    /// `b = false and (x or y)` is one of those: the compiler materialises the
+    /// `b = false and (x or y)` is one of those: the compiler materializes the
     /// constant into a register, and the branch afterwards tests that register.
     pub(crate) fn contains_primitive_condition(self) -> bool {
         let contents = self.block_contents();

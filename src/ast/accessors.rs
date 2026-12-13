@@ -152,7 +152,7 @@ fn jump_of_node<'a>(node: &Node<'a>) -> Option<(UnconditionalWarpKind, Option<Ar
 ///
 /// The register is `None` for a comparison, which leaves the condition in no
 /// register at all; the passes use the distinction to tell a condition that was
-/// materialised into a slot from one that was not.
+/// materialized into a slot from one that was not.
 fn conditional_targets_of<'a>(
     node: &Node<'a>,
 ) -> Option<(Option<ArenaNode<'a>>, Option<ArenaNode<'a>>, Option<u32>)> {

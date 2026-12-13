@@ -43,7 +43,7 @@ fn every_fixture_parses() {
                 assert_eq!(
                     prototype.instructions.len(),
                     prototype.body().len() + 1,
-                    "{name}: the synthesised header is part of the instruction list"
+                    "{name}: the synthesized header is part of the instruction list"
                 );
                 if debug {
                     assert_eq!(

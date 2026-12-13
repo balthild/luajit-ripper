@@ -46,11 +46,21 @@ pub fn write_node(out: &mut String, node: ArenaNode<'_>, depth: usize) {
         Node::Primitive(inner) => {
             let _ = writeln!(out, "{indent}primitive {:?}", inner.kind);
         }
-        Node::Break => out.push_str(&format!("{indent}break\n")),
-        Node::NoOp(_) => out.push_str(&format!("{indent}no-op\n")),
-        Node::Vararg => out.push_str(&format!("{indent}vararg\n")),
-        Node::MulTres => out.push_str(&format!("{indent}multres\n")),
-        Node::EndWarp(_) => out.push_str(&format!("{indent}end-warp\n")),
+        Node::Break => {
+            let _ = writeln!(out, "{indent}break");
+        }
+        Node::NoOp(_) => {
+            let _ = writeln!(out, "{indent}no-op");
+        }
+        Node::Vararg => {
+            let _ = writeln!(out, "{indent}vararg");
+        }
+        Node::MulTres => {
+            let _ = writeln!(out, "{indent}multres");
+        }
+        Node::EndWarp(_) => {
+            let _ = writeln!(out, "{indent}end-warp");
+        }
         Node::Assignment(inner) => {
             let _ = writeln!(out, "{indent}assign ({:?})", inner.kind);
             write_node(out, inner.destinations, depth + 1);

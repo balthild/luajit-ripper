@@ -8,7 +8,7 @@
 //!   from the block that closes it, so the two warps are exchanged.
 //! * A `return` that only closes an upvalue is how LuaJIT compiles leaving a
 //!   loop; it is turned back into the `break` or the inlined statement it was.
-//! * A condition that was materialised into a register and then tested against
+//! * A condition that was materialized into a register and then tested against
 //!   itself gets a block of its own, so that the unwarper sees an ordinary
 //!   `if`-shaped branch.
 //! * A branch whose two targets turned out to be the same block is unreachable
@@ -24,7 +24,7 @@ use crate::bytecode::SLOT_FALSE;
 
 /// Rewrites the graph into the shape the later passes expect.
 pub fn pre_pass<'a>(alloc: &'a Allocator, root: ArenaNode<'a>) {
-    root.traverse(&mut SimpleLoopWarpSwapper::new(alloc));
+    root.traverse(&mut PrePassVisitor::new(alloc));
 }
 
 /// Cleans up the tree once the control flow is structured.
@@ -190,14 +190,14 @@ struct LoopWarpSwapper<'a> {
     jumps: Vec<(Vec<ArenaNode<'a>>, usize)>,
 }
 
-struct SimpleLoopWarpSwapper<'a> {
+struct PrePassVisitor<'a> {
     alloc: &'a Allocator,
     states: Vec<LoopWarpSwapper<'a>>,
 }
 
-impl<'a> SimpleLoopWarpSwapper<'a> {
+impl<'a> PrePassVisitor<'a> {
     fn new(alloc: &'a Allocator) -> Self {
-        SimpleLoopWarpSwapper {
+        PrePassVisitor {
             alloc,
             states: Vec::new(),
         }
@@ -458,7 +458,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
         target.borrow_mut().block_remove(0);
     }
 
-    // MARK: materialised conditions
+    // MARK: materialized conditions
 
     /// Inserts the block that reads the value a condition was stored in.
     ///
@@ -673,30 +673,15 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
     }
 }
 
-impl<'a> Visitor<'a> for SimpleLoopWarpSwapper<'a> {
+impl<'a> Visitor<'a> for PrePassVisitor<'a> {
     fn visit(&mut self, node: ArenaNode<'a>) -> bool {
-        enum Action {
-            None,
-            Enter,
-            Blocks,
-        }
-
-        let action = {
-            let borrowed = node.borrow();
-            match &*borrowed {
-                Node::FunctionDefinition(_) => Action::Enter,
-                Node::Statements(_) => Action::Blocks,
-                _ => Action::None,
-            }
-        };
-
-        match action {
-            Action::None => {}
-            Action::Enter => self.states.push(LoopWarpSwapper {
+        if node.is_function_definition() {
+            self.states.push(LoopWarpSwapper {
                 loops: Vec::new(),
                 jumps: Vec::new(),
-            }),
-            Action::Blocks => self.visit_blocks(node),
+            });
+        } else if node.is_statements() {
+            self.visit_blocks(node);
         }
 
         true

@@ -76,7 +76,7 @@ fn link<'a>(alloc: &'a Allocator, function: ArenaNode<'a>, ancestors: &mut Vec<A
         // is created in.
         let created = creation_addr(owner, function);
         let mut names: Vec<(u32, &'a str)> = Vec::new();
-        let mut closure_segment = 0usize;
+        let mut closure_name: Option<&'a str> = None;
         for (segment_index, segment) in segments.iter().enumerate() {
             let name = alloc.alloc_str(&format!("captured{level}_{slot}_{segment_index}"));
             // The write address, or the segment start when the segment holds
@@ -89,11 +89,11 @@ fn link<'a>(alloc: &'a Allocator, function: ArenaNode<'a>, ancestors: &mut Vec<A
                 .unwrap_or(segment.start);
             names.push((write, name));
             if created.is_some_and(|addr| addr >= segment.start && addr < segment.end) {
-                closure_segment = segment_index;
+                closure_name = Some(name);
             }
         }
         names.sort_by_key(|(addr, _)| *addr);
-        name_upvalue(function, index, names[closure_segment].1);
+        name_upvalue(function, index, closure_name.unwrap_or(names[0].1));
         name_register(owner, slot, &names);
     }
 
@@ -298,46 +298,37 @@ struct Segment<'a> {
 }
 
 fn segments_of(owner: ArenaNode<'_>, slot: u32) -> Option<Vec<Segment<'_>>> {
-    // Every write to the slot, with the address of the statement that holds
-    // it. Statements without an address cannot be ordered against a `UCLO`,
-    // so any of those means the register is left alone.
-    let mut writes: Vec<(u32, ArenaNode<'_>)> = Vec::new();
-    let mut stack: Vec<ArenaNode<'_>> = owner.borrow().children();
-    while let Some(node) = stack.pop() {
-        if node.is_function_definition() {
-            continue;
-        }
-
-        let writes_here = node.is_assignment_and(|inner| {
-            inner
-                .destinations
-                .list_contents()
-                .iter()
-                .any(|destination| destination.unnamed_slot() == Some(slot))
-        }) || node
-            .is_numeric_for_and(|inner| inner.variable.unnamed_slot() == Some(slot))
-            || node.is_iterator_for_and(|inner| {
-                inner
-                    .identifiers
-                    .list_contents()
-                    .iter()
-                    .any(|identifier| identifier.unnamed_slot() == Some(slot))
-            });
-        if writes_here {
-            writes.push((node.borrow().addr()?, node));
-        }
-        stack.extend(node.borrow().children());
-    }
-
-    // Every `UCLO` that closes this slot, by address. A close applies to the
+    // Collect every write to the slot and every `UCLO` that closes it.
+    // Statements without an address cannot be ordered against a `UCLO`, so any
+    // write without an address leaves the register alone. A close applies to
     // writes strictly after it.
+    let mut writes: Vec<(u32, ArenaNode<'_>)> = Vec::new();
     let mut closes: Vec<u32> = Vec::new();
     let mut stack: Vec<ArenaNode<'_>> = owner.borrow().children();
     while let Some(node) = stack.pop() {
         if node.is_function_definition() {
             continue;
         }
-        if let Node::Block(inner) = &*node.borrow() {
+
+        let borrowed = node.borrow();
+        let writes_here = match &*borrowed {
+            Node::Assignment(inner) => inner.destinations.borrow().list().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|destination| destination.unnamed_slot() == Some(slot))
+            }),
+            Node::NumericFor(inner) => inner.variable.unnamed_slot() == Some(slot),
+            Node::IteratorFor(inner) => inner.identifiers.borrow().list().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|identifier| identifier.unnamed_slot() == Some(slot))
+            }),
+            _ => false,
+        };
+        if writes_here {
+            writes.push((borrowed.addr()?, node));
+        }
+        if let Node::Block(inner) = &*borrowed {
             for (addr, base) in inner.uclo_closes.iter().copied() {
                 if slot >= base {
                     closes.push(addr);
@@ -352,7 +343,7 @@ fn segments_of(owner: ArenaNode<'_>, slot: u32) -> Option<Vec<Segment<'_>>> {
                 closes.push(addr);
             }
         }
-        stack.extend(node.borrow().children());
+        stack.extend(borrowed.children());
     }
     closes.sort_unstable();
     closes.dedup();

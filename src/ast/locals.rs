@@ -39,8 +39,8 @@ struct LocalsState<'a> {
     /// Register references that have not been resolved to a variable yet.
     pending_slots: BTreeMap<u32, Vec<ArenaNode<'a>>>,
     debug: Option<&'a DebugInfo<'a>>,
-    /// Address of the node that is currently being visited, `-1` while unknown.
-    addr: i64,
+    /// Address of the node that is currently being visited, `None` while unknown.
+    addr: Option<u32>,
 }
 
 impl LocalsState<'_> {
@@ -48,7 +48,7 @@ impl LocalsState<'_> {
         LocalsState {
             pending_slots: BTreeMap::new(),
             debug: None,
-            addr: -1,
+            addr: None,
         }
     }
 }
@@ -74,10 +74,7 @@ impl<'a> LocalsMarker<'a> {
 
     /// Names the pending register references using the variables that are alive
     /// at `addr`, and forgets the ones that have been dealt with.
-    fn process_slots(&mut self, addr: i64) {
-        let Ok(addr) = u32::try_from(addr) else {
-            return;
-        };
+    fn process_slots(&mut self, addr: u32) {
         let alt_mode = self.alt_mode;
         let state = self.state();
         let Some(debug) = state.debug else {
@@ -140,9 +137,8 @@ impl<'a> LocalsMarker<'a> {
             return;
         }
 
-        let addr = i64::from(addr);
-        if self.state().addr < addr {
-            self.state().addr = addr;
+        if self.state().addr.is_none_or(|current| current < addr) {
+            self.state().addr = Some(addr);
         }
         if !self.alt_mode {
             self.process_slots(addr);
@@ -154,118 +150,82 @@ impl<'a> Visitor<'a> for LocalsMarker<'a> {
     fn visit(&mut self, node: ArenaNode<'a>) -> bool {
         self.process_worthy_node(node);
 
-        enum Action<'b> {
-            None,
-            Enter(&'b DebugInfo<'b>),
-            Leave(Vec<ArenaNode<'b>>),
-            ResetSlot(u32),
-            Queue { slot: u32 },
-        }
-
-        let action = {
-            let borrowed = node.borrow();
-            match &*borrowed {
-                Node::FunctionDefinition(inner) => Action::Enter(inner.debug),
-                Node::Variables(_) | Node::Identifiers(_) => Action::Leave(node.list_contents()),
-                Node::NumericLoopWarp(inner) => {
-                    let index = inner.index;
-                    match index.identifier_kind_and_slot() {
-                        Some((_, slot)) => Action::ResetSlot(slot),
-                        None => Action::None,
-                    }
-                }
-                Node::Identifier(identifier) => {
-                    if identifier.kind == IdentifierKind::Slot {
-                        Action::Queue {
-                            slot: identifier.slot,
-                        }
-                    } else {
-                        Action::None
-                    }
-                }
-                _ => Action::None,
-            }
-        };
-
-        match action {
-            Action::None => {}
-            Action::Enter(debug) => {
+        let borrowed = node.borrow();
+        match &*borrowed {
+            Node::FunctionDefinition(inner) => {
+                let debug = inner.debug;
+                drop(borrowed);
                 self.states.push(LocalsState::new());
                 self.state().debug = Some(debug);
             }
-            Action::Leave(contents) => {
+            Node::Variables(_) | Node::Identifiers(_) => {
+                drop(borrowed);
                 // Last chance for a `local a = a + 1` style assignment.
-                let addr = self.state().addr;
-                self.process_slots(addr);
-                self.reset_slots(&contents);
+                if let Some(addr) = self.state().addr {
+                    self.process_slots(addr);
+                }
+                self.reset_slots(&node.list_contents());
             }
-            Action::ResetSlot(slot) => self.reset_slot(slot),
-            Action::Queue { slot } => {
+            Node::NumericLoopWarp(inner) => {
+                let slot = inner.index.identifier_kind_and_slot().map(|(_, slot)| slot);
+                drop(borrowed);
+                if let Some(slot) = slot {
+                    self.reset_slot(slot);
+                }
+            }
+            Node::Identifier(identifier) if identifier.kind == IdentifierKind::Slot => {
+                let slot = identifier.slot;
+                drop(borrowed);
                 self.state()
                     .pending_slots
                     .entry(slot)
                     .or_default()
                     .push(node);
             }
+            _ => {}
         }
 
         true
     }
 
     fn leave(&mut self, node: ArenaNode<'a>) {
-        enum Action {
-            None,
-            Exit(i64),
-            Process(i64),
-            Assignment(usize),
-        }
-
-        let action = {
-            let borrowed = node.borrow();
-            match &*borrowed {
-                Node::FunctionDefinition(inner) => {
-                    let mut addr = inner.instruction_count as i64;
-                    if self.alt_mode {
-                        addr -= 1;
-                    }
-                    Action::Exit(addr)
+        let borrowed = node.borrow();
+        match &*borrowed {
+            Node::FunctionDefinition(inner) => {
+                let addr = if self.alt_mode {
+                    inner.instruction_count.checked_sub(1)
+                } else {
+                    Some(inner.instruction_count)
+                };
+                drop(borrowed);
+                if let Some(addr) = addr.and_then(|addr| u32::try_from(addr).ok()) {
+                    self.process_slots(addr);
                 }
-                Node::NumericFor(_) | Node::IteratorFor(_) => {
-                    if self.alt_mode {
-                        match node.find_addr() {
-                            Some(addr) => Action::Process(i64::from(addr)),
-                            None => Action::None,
-                        }
-                    } else {
-                        Action::None
-                    }
-                }
-                Node::Assignment(inner) => {
-                    if self.alt_mode {
-                        let count = inner.destinations.list_contents().len();
-                        Action::Assignment(count)
-                    } else {
-                        Action::None
-                    }
-                }
-                _ => Action::None,
-            }
-        };
-
-        match action {
-            Action::None => {}
-            Action::Exit(addr) => {
-                self.process_slots(addr);
                 self.states.pop();
             }
-            Action::Process(addr) => self.process_slots(addr),
-            Action::Assignment(count) => {
-                for _ in 0..count {
-                    let addr = self.state().addr;
-                    self.process_slots(addr + 1);
-                    self.process_slots(addr + 2);
+            Node::NumericFor(_) | Node::IteratorFor(_) if self.alt_mode => {
+                drop(borrowed);
+                if let Some(addr) = node.find_addr() {
+                    self.process_slots(addr);
                 }
             }
+            Node::Assignment(inner) if self.alt_mode => {
+                let count = inner
+                    .destinations
+                    .borrow()
+                    .list()
+                    .map_or(0, |items| items.len());
+                drop(borrowed);
+                for _ in 0..count {
+                    let (a, b) = match self.state().addr {
+                        Some(addr) => (addr + 1, addr + 2),
+                        None => (0, 1),
+                    };
+                    self.process_slots(a);
+                    self.process_slots(b);
+                }
+            }
+            _ => {}
         }
 
         self.process_worthy_node(node);
@@ -455,36 +415,16 @@ impl<'a> LocalDefinitionsMarker<'a> {
 
 impl<'a> Visitor<'a> for LocalDefinitionsMarker<'a> {
     fn visit(&mut self, node: ArenaNode<'a>) -> bool {
-        enum Action<'b> {
-            None,
-            Enter(Vec<ArenaNode<'b>>),
-            Assignment(Vec<ArenaNode<'b>>, Option<u32>),
-            Loop(Vec<ArenaNode<'b>>, Option<u32>),
-        }
-
         if let Some(addr) = node.borrow().addr() {
             self.state().addr = addr;
         }
         self.path.push(node);
 
-        let action = {
-            let borrowed = node.borrow();
-            match &*borrowed {
-                Node::FunctionDefinition(inner) => Action::Enter(inner.arguments.list_contents()),
-                Node::IteratorFor(inner) => {
-                    Action::Loop(inner.identifiers.list_contents(), borrowed.addr())
-                }
-                Node::NumericFor(inner) => Action::Loop(vec![inner.variable], borrowed.addr()),
-                Node::Assignment(inner) => {
-                    Action::Assignment(inner.destinations.list_contents(), borrowed.addr())
-                }
-                _ => Action::None,
-            }
-        };
-
-        match action {
-            Action::None => {}
-            Action::Enter(arguments) => {
+        let borrowed = node.borrow();
+        match &*borrowed {
+            Node::FunctionDefinition(inner) => {
+                let arguments = inner.arguments.list_contents();
+                drop(borrowed);
                 self.states.push(DefinitionsState::new());
                 for argument in arguments {
                     // Arguments are live from the first instruction on.
@@ -493,10 +433,25 @@ impl<'a> Visitor<'a> for LocalDefinitionsMarker<'a> {
                     }
                 }
             }
-            Action::Loop(variables, addr) => self.register_loop_variables(variables, addr),
-            Action::Assignment(destinations, addr) => {
-                self.visit_assignment(node, destinations, addr)
+            Node::IteratorFor(inner) => {
+                let variables = inner.identifiers.list_contents();
+                let addr = borrowed.addr();
+                drop(borrowed);
+                self.register_loop_variables(variables, addr);
             }
+            Node::NumericFor(inner) => {
+                let variable = inner.variable;
+                let addr = borrowed.addr();
+                drop(borrowed);
+                self.register_loop_variables(vec![variable], addr);
+            }
+            Node::Assignment(inner) => {
+                let destinations = inner.destinations.list_contents();
+                let addr = borrowed.addr();
+                drop(borrowed);
+                self.visit_assignment(node, destinations, addr);
+            }
+            _ => {}
         }
 
         true

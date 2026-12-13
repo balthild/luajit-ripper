@@ -8,7 +8,7 @@
 //! `if`, which is what this pass collects.
 //!
 //! The condition itself is the same shape of region that
-//! [`unwarp_expressions`](super::unwarp_expressions) recognises, so it is built
+//! [`unwarp_expressions`](super::unwarp_expressions) recognizes, so it is built
 //! with the same matcher.
 
 use std::collections::HashSet;

@@ -131,7 +131,7 @@ pub struct Prototype<'a> {
     pub first_line: u32,
     /// Number of source lines the function spans.
     pub num_lines: u32,
-    /// The instructions, including the synthesised function header at index 0.
+    /// The instructions, including the synthesized function header at index 0.
     ///
     /// The dump does not store `[JI]FUNC*` instructions; the reader recreates
     /// them, exactly like LuaJIT's own reader does. Address `n` in the bytecode
@@ -149,7 +149,7 @@ impl<'a> Prototype<'a> {
         self.flags.is_variadic()
     }
 
-    /// The instructions without the synthesised header.
+    /// The instructions without the synthesized header.
     pub fn body(&self) -> &[Ins] {
         &self.instructions[1..]
     }

@@ -76,7 +76,7 @@ fn run(arguments: &[&str]) -> Run {
     }
 }
 
-/// The source every test compiles, which decompiles to something recognisable.
+/// The source every test compiles, which decompiles to something recognizable.
 const SOURCE: &str = "local function add(a, b)\n\treturn a + b\nend\n\nreturn add\n";
 
 /// Compiles `SOURCE` into the dump `dump`.

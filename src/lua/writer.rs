@@ -614,7 +614,7 @@ impl<'a, 'c> Writer<'a, 'c> {
                 _ => (function, function),
             };
 
-            let needs_parentheses = table.neighbours_a_constructor();
+            let needs_parentheses = table.neighbors_a_constructor();
             if needs_parentheses {
                 self.write("(");
             }
@@ -633,7 +633,7 @@ impl<'a, 'c> Writer<'a, 'c> {
             self.write(")");
             self.skip(arguments);
         } else {
-            let needs_parentheses = function.neighbours_a_constructor();
+            let needs_parentheses = function.neighbors_a_constructor();
             if needs_parentheses {
                 self.write("(");
             }
@@ -889,7 +889,7 @@ impl<'a, 'c> Writer<'a, 'c> {
             return;
         }
 
-        let needs_parentheses = inner.table.neighbours_a_constructor();
+        let needs_parentheses = inner.table.neighbors_a_constructor();
         if needs_parentheses {
             self.write("(");
         }
@@ -1136,7 +1136,7 @@ trait WriterNodeExt<'a>: AsNode<'a> + Sized {
     }
 
     /// Whether a value has to be wrapped before it can be indexed or called.
-    fn neighbours_a_constructor(&self) -> bool {
+    fn neighbors_a_constructor(&self) -> bool {
         self.is_table_constructor()
             || self.is_binary_operator()
             || self.is_unary_operator()

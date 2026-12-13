@@ -135,7 +135,7 @@ impl<'a> Builder<'a> {
     }
 
     fn build_function_blocks(&mut self) -> Result<ArenaNode<'a>> {
-        self.blockenize()?;
+        self.split_blocks()?;
         self.establish_warps()?;
 
         self.set_warpins_count(0, 1);
@@ -263,7 +263,7 @@ impl<'a> Builder<'a> {
 
     // MARK: block splitting
 
-    fn blockenize(&mut self) -> Result<()> {
+    fn split_blocks(&mut self) -> Result<()> {
         self.fix_inverted_comparison_expressions();
         self.fix_broken_repeat_until_loops()?;
         self.fix_broken_unary_expressions()?;
@@ -1283,14 +1283,15 @@ impl<'a> Builder<'a> {
             Identifier::new(self.alloc, IdentifierKind::Builtin, 0, Meta::default());
         identifier.name = Some("_env");
         let table = ArenaNode::new_identifier(self.alloc, identifier);
-        let empty = ArenaNode::new_constant(
-            self.alloc,
-            Constant {
-                value: ConstantValue::String(&[]),
-                meta: Meta::default(),
-            },
-        );
-        let key = self.build_string_constant(index).unwrap_or(empty);
+        let key = self.build_string_constant(index).unwrap_or_else(|_| {
+            ArenaNode::new_constant(
+                self.alloc,
+                Constant {
+                    value: ConstantValue::String(&[]),
+                    meta: Meta::default(),
+                },
+            )
+        });
         ArenaNode::new_table_element(
             self.alloc,
             TableElement {
@@ -1406,7 +1407,7 @@ impl<'a> Builder<'a> {
     }
 
     /// A `repeat ... until true` loop has no conditional jump back to the loop
-    /// head; synthesise the missing branch so the loop can be recognised.
+    /// head; synthesize the missing branch so the loop can be recognized.
     fn fix_broken_repeat_until_loops(&mut self) -> Result<()> {
         let mut index = 1usize;
         while index < self.instructions.len() {
@@ -1449,81 +1450,92 @@ impl<'a> Builder<'a> {
             self.insert_instruction(insertion_index, fixed_jump);
             self.insert_instruction(insertion_index, fixed_condition);
 
-            let shift = 2i32;
-
-            // `break` statements in such a loop point at the same exit as
-            // ordinary jumps, so the jumps have to be matched up carefully.
-            let mut leading_jump = false;
-            for j in (index + 1)..insertion_index {
-                let checked = self.instructions[j];
-                if checked.op != Opcode::JMP {
-                    leading_jump = false;
-                    continue;
-                }
-
-                if !leading_jump {
-                    let destination = self.jump_destination(j as u32, &checked)? as usize;
-                    if checked.jump_offset() >= shift
-                        && destination == insertion_index + shift as usize
-                    {
-                        let next_index = j + 1;
-                        let following = self.instructions[next_index];
-                        if following.op == Opcode::JMP {
-                            let following_destination =
-                                self.jump_destination(next_index as u32, &following)? as usize;
-                            if following_destination < destination {
-                                leading_jump = true;
-                                continue;
-                            } else if following_destination == destination {
-                                leading_jump = false;
-                                continue;
-                            }
-                        }
-
-                        let mut found_else_break = false;
-                        let mut previous_jump = false;
-                        for k in next_index..insertion_index {
-                            let following = self.instructions[k];
-                            if following.op == Opcode::JMP {
-                                if !previous_jump {
-                                    previous_jump = true;
-                                } else {
-                                    let following_destination =
-                                        self.jump_destination(k as u32, &following)? as usize;
-                                    if following.jump_offset() >= shift
-                                        && following_destination == destination
-                                    {
-                                        found_else_break = true;
-                                        break;
-                                    }
-                                    previous_jump = false;
-                                }
-                            } else {
-                                if previous_jump {
-                                    let last = self.instructions[k - 1];
-                                    let last_destination =
-                                        self.jump_destination((k - 1) as u32, &last)? as usize;
-                                    if last_destination < destination {
-                                        break;
-                                    }
-                                }
-                                previous_jump = false;
-                            }
-                        }
-
-                        if !found_else_break {
-                            let mut fixed = self.instructions[j];
-                            fixed.set_jump_offset(fixed.jump_offset() - shift);
-                            self.instructions[j] = fixed;
-                        }
-                    }
-                }
-                leading_jump = true;
-            }
+            self.adjust_repeat_until_breaks(index + 1, insertion_index, 2)?;
 
             index += 1;
         }
         Ok(())
+    }
+
+    fn adjust_repeat_until_breaks(
+        &mut self,
+        start: usize,
+        insertion_index: usize,
+        shift: i32,
+    ) -> Result<()> {
+        // `break` statements in such a loop point at the same exit as
+        // ordinary jumps, so the jumps have to be matched up carefully.
+        let mut leading_jump = false;
+        for j in start..insertion_index {
+            let checked = self.instructions[j];
+            if checked.op != Opcode::JMP {
+                leading_jump = false;
+                continue;
+            }
+
+            if !leading_jump {
+                let destination = self.jump_destination(j as u32, &checked)? as usize;
+                if checked.jump_offset() >= shift && destination == insertion_index + shift as usize
+                {
+                    let next_index = j + 1;
+                    let following = self.instructions[next_index];
+                    if following.op == Opcode::JMP {
+                        let following_destination =
+                            self.jump_destination(next_index as u32, &following)? as usize;
+                        if following_destination < destination {
+                            leading_jump = true;
+                            continue;
+                        } else if following_destination == destination {
+                            leading_jump = false;
+                            continue;
+                        }
+                    }
+
+                    if !self.has_else_break(next_index, insertion_index, destination, shift)? {
+                        let mut fixed = self.instructions[j];
+                        fixed.set_jump_offset(fixed.jump_offset() - shift);
+                        self.instructions[j] = fixed;
+                    }
+                }
+            }
+            leading_jump = true;
+        }
+        Ok(())
+    }
+
+    fn has_else_break(
+        &self,
+        start: usize,
+        end: usize,
+        destination: usize,
+        shift: i32,
+    ) -> Result<bool> {
+        let mut previous_jump = false;
+        for k in start..end {
+            let following = self.instructions[k];
+            if following.op == Opcode::JMP {
+                if !previous_jump {
+                    previous_jump = true;
+                } else {
+                    let following_destination =
+                        self.jump_destination(k as u32, &following)? as usize;
+                    if following.jump_offset() >= shift && following_destination == destination {
+                        return Ok(true);
+                    }
+                    previous_jump = false;
+                }
+            } else {
+                if previous_jump {
+                    let last = self.instructions[k - 1];
+                    let last_destination = self.jump_destination((k - 1) as u32, &last)? as usize;
+                    if last_destination < destination {
+                        return Ok(false);
+                    }
+                }
+                previous_jump = false;
+            }
+        }
+        Ok(false)
     }
 
     /// Repairs the `var = var <cmp> const and (op) var or var` sequence that

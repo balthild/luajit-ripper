@@ -55,7 +55,7 @@ pub struct VariableInfo<'a> {
 /// All fields are empty for stripped dumps.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DebugInfo<'a> {
-    /// Source line for every instruction address, including the synthesised
+    /// Source line for every instruction address, including the synthesized
     /// function header at address 0.
     pub addr_to_line: ArenaVec<'a, u32>,
     /// Names of the upvalues captured by this prototype.
@@ -151,7 +151,7 @@ pub fn read<'a>(
     };
 
     let mut addr_to_line = ArenaVec::with_capacity_in(num_bc + 1, &alloc);
-    // Address 0 is the synthesised function header and never has a line.
+    // Address 0 is the synthesized function header and never has a line.
     addr_to_line.push(0);
     for _ in 0..num_bc {
         let delta = reader.read_uint(line_width)?;

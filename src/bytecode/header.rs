@@ -118,7 +118,7 @@ impl fmt::Debug for HeaderFlags {
 /// The parsed header of a bytecode dump.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header<'a> {
-    /// Which flavour of dump this is.
+    /// Which flavor of dump this is.
     pub magic: Magic,
     /// Bytecode revision. `2` is LuaJIT 2.1.
     pub version: u8,
