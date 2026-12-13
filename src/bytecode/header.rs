@@ -1,5 +1,7 @@
 //! Header of a LuaJIT bytecode dump.
 
+use std::fmt;
+
 use oxc_allocator::Allocator;
 
 use super::arena_str;
@@ -14,19 +16,6 @@ pub const MAGIC_FATSHARK: [u8; 3] = [0x1b, b'F', b'S'];
 /// Highest version byte statically known to use LuaJIT's dump format.
 pub const MAX_VERSION: u8 = 0x82;
 
-/// Dump is stored big endian.
-pub const FLAG_BIG_ENDIAN: u32 = 0x01;
-/// Dump carries no debug information and no chunk name.
-pub const FLAG_STRIPPED: u32 = 0x02;
-/// Dump uses FFI `cdata` constants.
-pub const FLAG_HAS_FFI: u32 = 0x04;
-/// Dump was produced by a GC64 (`LJ_FR2`) build.
-pub const FLAG_FR2: u32 = 0x08;
-/// Dump contains bit operator bytecode.
-pub const FLAG_BITOP: u32 = 0x10;
-/// All flag bits LuaJIT knows about.
-pub const FLAG_KNOWN: u32 = 0x1f;
-
 /// Which kind of dump the header describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Magic {
@@ -36,20 +25,94 @@ pub enum Magic {
     FatShark,
 }
 
-/// Interpretation of the dump header flags.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct HeaderFlags {
-    /// Multi byte quantities are stored big endian.
-    pub big_endian: bool,
-    /// The dump has no debug information and no chunk name.
-    pub stripped: bool,
-    /// The chunk uses FFI `cdata` constants.
-    pub has_ffi: bool,
-    /// The dump was produced by a GC64 build, which reserves an extra slot per
-    /// call frame.
-    pub fr2: bool,
-    /// The chunk contains bit operator instructions.
-    pub bitop: bool,
+/// Dump header flags.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeaderFlags(u32);
+
+impl HeaderFlags {
+    /// Dump is stored big endian.
+    pub const BIG_ENDIAN: u32 = 0x01;
+    /// Dump carries no debug information and no chunk name.
+    pub const STRIPPED: u32 = 0x02;
+    /// Dump uses FFI `cdata` constants.
+    pub const HAS_FFI: u32 = 0x04;
+    /// Dump was produced by a GC64 (`LJ_FR2`) build.
+    pub const FR2: u32 = 0x08;
+    /// Dump contains bit operator bytecode.
+    pub const BITOP: u32 = 0x10;
+    /// All flag bits LuaJIT knows about.
+    pub const KNOWN: u32 =
+        Self::BIG_ENDIAN | Self::STRIPPED | Self::HAS_FFI | Self::FR2 | Self::BITOP;
+
+    /// Wraps the raw flag bits.
+    pub const fn new(bits: u32) -> Self {
+        HeaderFlags(bits)
+    }
+
+    /// The raw flag bits.
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// Whether multi-byte quantities are stored big endian.
+    pub const fn is_big_endian(self) -> bool {
+        self.0 & Self::BIG_ENDIAN != 0
+    }
+
+    /// Whether the dump has no debug information and no chunk name.
+    pub const fn is_stripped(self) -> bool {
+        self.0 & Self::STRIPPED != 0
+    }
+
+    /// Whether the chunk uses FFI `cdata` constants.
+    pub const fn has_ffi(self) -> bool {
+        self.0 & Self::HAS_FFI != 0
+    }
+
+    /// Whether the dump was produced by a GC64 (`LJ_FR2`) build, which
+    /// reserves an extra slot per call frame.
+    pub const fn is_fr2(self) -> bool {
+        self.0 & Self::FR2 != 0
+    }
+
+    /// Whether the chunk contains bit operator instructions.
+    pub const fn has_bitop(self) -> bool {
+        self.0 & Self::BITOP != 0
+    }
+}
+
+impl fmt::Debug for HeaderFlags {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("HeaderFlags(")?;
+        let mut wrote = false;
+        for (bit, name) in [
+            (Self::BIG_ENDIAN, "BIG_ENDIAN"),
+            (Self::STRIPPED, "STRIPPED"),
+            (Self::HAS_FFI, "HAS_FFI"),
+            (Self::FR2, "FR2"),
+            (Self::BITOP, "BITOP"),
+        ] {
+            if self.0 & bit != 0 {
+                if wrote {
+                    f.write_str(" | ")?;
+                }
+                f.write_str(name)?;
+                wrote = true;
+            }
+        }
+        let unknown = self.0 & !Self::KNOWN;
+        if unknown != 0 {
+            if wrote {
+                f.write_str(" | ")?;
+            }
+            write!(f, "0x{unknown:x}")?;
+            wrote = true;
+        }
+        if !wrote {
+            f.write_str("0")?;
+        }
+        f.write_str(")")
+    }
 }
 
 /// The parsed header of a bytecode dump.
@@ -89,21 +152,15 @@ pub fn read<'a>(alloc: &'a Allocator, reader: &mut Reader<'_>) -> Result<Header<
     }
 
     let bits = reader.read_uleb128()?;
-    let unknown = bits & !FLAG_KNOWN;
+    let unknown = bits & !HeaderFlags::KNOWN;
     if unknown != 0 {
         return Err(Error::UnsupportedFlags(unknown));
     }
-    let flags = HeaderFlags {
-        big_endian: bits & FLAG_BIG_ENDIAN != 0,
-        stripped: bits & FLAG_STRIPPED != 0,
-        has_ffi: bits & FLAG_HAS_FFI != 0,
-        fr2: bits & FLAG_FR2 != 0,
-        bitop: bits & FLAG_BITOP != 0,
-    };
+    let flags = HeaderFlags::new(bits);
 
-    reader.set_big_endian(flags.big_endian);
+    reader.set_big_endian(flags.is_big_endian());
 
-    let name = if flags.stripped {
+    let name = if flags.is_stripped() {
         None
     } else {
         let length = reader.read_uleb128()? as usize;
@@ -139,8 +196,8 @@ mod tests {
         let header = read(&alloc, &mut reader).unwrap();
         assert_eq!(header.magic, Magic::LuaJit);
         assert_eq!(header.version, 2);
-        assert!(header.flags.fr2);
-        assert!(!header.flags.big_endian);
+        assert!(header.flags.is_fr2());
+        assert!(!header.flags.is_big_endian());
         assert_eq!(header.name, Some("@a/"));
     }
 
@@ -150,9 +207,21 @@ mod tests {
         let data = [0x1b, b'L', b'J', 2, 0x02];
         let mut reader = Reader::new(&data);
         let header = read(&alloc, &mut reader).unwrap();
-        assert!(header.flags.stripped);
+        assert!(header.flags.is_stripped());
         assert_eq!(header.name, None);
         assert_eq!(header.chunk_name(), "=?");
+    }
+
+    #[test]
+    fn debug_formats_active_flags() {
+        assert_eq!(format!("{:?}", HeaderFlags::default()), "HeaderFlags(0)");
+        assert_eq!(
+            format!(
+                "{:?}",
+                HeaderFlags::new(HeaderFlags::FR2 | HeaderFlags::BITOP)
+            ),
+            "HeaderFlags(FR2 | BITOP)"
+        );
     }
 
     #[test]

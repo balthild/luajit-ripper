@@ -23,7 +23,11 @@ fn every_fixture_parses() {
             let dump = support::compile(&luajit, &name, &source, debug);
             let chunk = support::parse_dump(&dump);
 
-            assert_eq!(chunk.header.flags.stripped, !debug, "{name}: strip flag");
+            assert_eq!(
+                chunk.header.flags.is_stripped(),
+                !debug,
+                "{name}: strip flag"
+            );
             assert_eq!(
                 chunk.header.name.is_some(),
                 debug,
@@ -194,7 +198,7 @@ fn bit_operators_use_the_current_opcode_numbering() {
     let chunk = support::parse_dump(&dump);
 
     assert!(
-        chunk.header.flags.bitop,
+        chunk.header.flags.has_bitop(),
         "a chunk using bit operators sets BCDUMP_F_BITOP"
     );
 

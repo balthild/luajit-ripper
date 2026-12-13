@@ -865,7 +865,7 @@ impl<'a> Builder<'a> {
 
         // In GC64 mode every call frame reserves a slot right after the
         // function, which the runtime uses to store metadata.
-        if self.chunk.header.flags.fr2 {
+        if self.chunk.header.flags.is_fr2() {
             slot += 1;
             last_argument_slot += 1;
         }

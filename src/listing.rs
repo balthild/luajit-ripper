@@ -65,7 +65,7 @@ fn branch_targets(prototype: &Prototype) -> Vec<bool> {
         if instruction.def().c != Mode::Jump {
             continue;
         }
-        let target = index as i64 + i64::from(instruction.cd) - 0x7fff;
+        let target = instruction.jump_target(index as u32);
         if let Some(slot) = usize::try_from(target)
             .ok()
             .and_then(|t| targets.get_mut(t))
@@ -96,7 +96,7 @@ fn write_instruction(
 
     // Jump operands are printed as an absolute target.
     if def.c == Mode::Jump {
-        let target = i64::from(pc) + i64::from(instruction.cd) - 0x7fff;
+        let target = instruction.jump_target(pc);
         let _ = writeln!(line, "=> {target:04}");
         out.push_str(&line);
         return;

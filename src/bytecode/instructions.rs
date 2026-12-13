@@ -109,12 +109,7 @@ impl Ins {
 
     /// The `KSHORT` literal, sign extended from its 16 bit encoding.
     pub fn lits(&self) -> i32 {
-        let value = self.cd as u16;
-        if value & 0x8000 != 0 {
-            i32::from(value) - 0x1_0000
-        } else {
-            i32::from(value)
-        }
+        i32::from(self.cd as i16)
     }
 }
 

@@ -1,5 +1,7 @@
 //! Prototypes: the unit of bytecode a LuaJIT dump stores.
 
+use std::fmt;
+
 use oxc_allocator::{Allocator, ArenaVec};
 
 use super::constants::{self, Const, Constants};
@@ -12,70 +14,105 @@ use crate::error::{Error, Result};
 
 // MARK: flags
 
-/// The prototype has child prototypes.
-pub const PROTO_CHILD: u8 = 0x01;
-/// The prototype is a vararg function.
-pub const PROTO_VARARG: u8 = 0x02;
-/// The prototype uses FFI `cdata` constants.
-pub const PROTO_FFI: u8 = 0x04;
-/// The JIT is disabled for this prototype.
-pub const PROTO_NOJIT: u8 = 0x08;
-/// The bytecode has been patched with `ILOOP` style instructions.
-pub const PROTO_ILOOP: u8 = 0x10;
-/// The prototype uses bit operator instructions.
-pub const PROTO_BITOP: u8 = 0x80;
-/// Every prototype flag bit LuaJIT may store in a dump.
-pub const PROTO_KNOWN: u8 =
-    PROTO_CHILD | PROTO_VARARG | PROTO_FFI | PROTO_NOJIT | PROTO_ILOOP | PROTO_BITOP;
-
 /// Flags of a prototype.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct ProtoFlags(u8);
 
 impl ProtoFlags {
+    /// The prototype has child prototypes.
+    pub const CHILD: u8 = 0x01;
+    /// The prototype is a vararg function.
+    pub const VARARG: u8 = 0x02;
+    /// The prototype uses FFI `cdata` constants.
+    pub const FFI: u8 = 0x04;
+    /// The JIT is disabled for this prototype.
+    pub const NOJIT: u8 = 0x08;
+    /// The bytecode has been patched with `ILOOP` style instructions.
+    pub const ILOOP: u8 = 0x10;
+    /// The prototype uses bit operator instructions.
+    pub const BITOP: u8 = 0x80;
+    /// Every prototype flag bit LuaJIT may store in a dump.
+    pub const KNOWN: u8 =
+        Self::CHILD | Self::VARARG | Self::FFI | Self::NOJIT | Self::ILOOP | Self::BITOP;
+
     /// Wraps the raw flag byte.
-    pub fn new(bits: u8) -> Self {
+    pub const fn new(bits: u8) -> Self {
         ProtoFlags(bits)
     }
 
     /// The raw flag byte.
-    pub fn raw(self) -> u8 {
+    pub const fn raw(self) -> u8 {
         self.0
     }
 
     /// Whether the prototype has child prototypes.
-    pub fn has_child(self) -> bool {
-        self.0 & PROTO_CHILD != 0
+    pub const fn has_child(self) -> bool {
+        self.0 & Self::CHILD != 0
     }
 
     /// Whether the prototype is a vararg function.
-    pub fn is_variadic(self) -> bool {
-        self.0 & PROTO_VARARG != 0
+    pub const fn is_variadic(self) -> bool {
+        self.0 & Self::VARARG != 0
     }
 
     /// Whether the prototype uses FFI `cdata` constants.
-    pub fn has_ffi(self) -> bool {
-        self.0 & PROTO_FFI != 0
+    pub const fn has_ffi(self) -> bool {
+        self.0 & Self::FFI != 0
     }
 
     /// Whether the JIT is disabled for this prototype.
-    pub fn has_nojit(self) -> bool {
-        self.0 & PROTO_NOJIT != 0
+    pub const fn has_nojit(self) -> bool {
+        self.0 & Self::NOJIT != 0
     }
 
     /// Whether the JIT is enabled for this prototype.
-    pub fn has_jit(self) -> bool {
-        self.0 & PROTO_NOJIT == 0
+    pub const fn has_jit(self) -> bool {
+        self.0 & Self::NOJIT == 0
     }
 
     /// Whether the bytecode was patched by the JIT (`ILOOP` style).
-    pub fn has_iloop(self) -> bool {
-        self.0 & PROTO_ILOOP != 0
+    pub const fn has_iloop(self) -> bool {
+        self.0 & Self::ILOOP != 0
     }
 
     /// Whether the prototype uses bit operator instructions.
-    pub fn has_bitop(self) -> bool {
-        self.0 & PROTO_BITOP != 0
+    pub const fn has_bitop(self) -> bool {
+        self.0 & Self::BITOP != 0
+    }
+}
+
+impl fmt::Debug for ProtoFlags {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProtoFlags(")?;
+        let mut wrote = false;
+        for (bit, name) in [
+            (Self::CHILD, "CHILD"),
+            (Self::VARARG, "VARARG"),
+            (Self::FFI, "FFI"),
+            (Self::NOJIT, "NOJIT"),
+            (Self::ILOOP, "ILOOP"),
+            (Self::BITOP, "BITOP"),
+        ] {
+            if self.0 & bit != 0 {
+                if wrote {
+                    f.write_str(" | ")?;
+                }
+                f.write_str(name)?;
+                wrote = true;
+            }
+        }
+        let unknown = self.0 & !Self::KNOWN;
+        if unknown != 0 {
+            if wrote {
+                f.write_str(" | ")?;
+            }
+            write!(f, "0x{unknown:x}")?;
+            wrote = true;
+        }
+        if !wrote {
+            f.write_str("0")?;
+        }
+        f.write_str(")")
     }
 }
 
@@ -211,7 +248,7 @@ fn read_one<'a>(
     block_end: usize,
 ) -> Result<&'a Prototype<'a>> {
     let raw_flags = reader.read_u8()?;
-    let unknown = raw_flags & !PROTO_KNOWN;
+    let unknown = raw_flags & !ProtoFlags::KNOWN;
     if unknown != 0 {
         return Err(Error::UnsupportedProtoFlags(unknown));
     }
@@ -224,7 +261,7 @@ fn read_one<'a>(
     let num_kn = reader.read_uleb128()? as usize;
     let num_bc = reader.read_uleb128()? as usize;
 
-    let debug_size = if header.flags.stripped {
+    let debug_size = if header.flags.is_stripped() {
         0
     } else {
         reader.read_uleb128()? as usize
@@ -291,12 +328,13 @@ mod tests {
 
     #[test]
     fn flags_are_interpreted_bit_by_bit() {
-        let flags = ProtoFlags::new(PROTO_CHILD | PROTO_VARARG | PROTO_NOJIT);
+        let flags = ProtoFlags::new(ProtoFlags::CHILD | ProtoFlags::VARARG | ProtoFlags::NOJIT);
         assert!(flags.has_child());
         assert!(flags.is_variadic());
         assert!(!flags.has_jit());
         assert!(!flags.has_ffi());
         assert!(!flags.has_bitop());
+        assert_eq!(format!("{flags:?}"), "ProtoFlags(CHILD | VARARG | NOJIT)");
     }
 
     #[test]

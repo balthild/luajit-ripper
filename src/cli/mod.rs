@@ -23,6 +23,7 @@ pub mod args;
 pub mod dump;
 pub mod outcome;
 pub mod output;
+pub mod path;
 pub mod paths;
 pub mod progress;
 pub mod run;

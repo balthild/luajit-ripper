@@ -74,7 +74,7 @@ impl<'a> Const<'a> {
     }
 
     /// Interprets this constant as a template table, if it is one.
-    pub fn as_table(&'a self) -> Option<&'a Table<'a>> {
+    pub fn as_table(&self) -> Option<&Table<'a>> {
         match self {
             Const::Table(value) => Some(value),
             _ => None,

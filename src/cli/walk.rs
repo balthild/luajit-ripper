@@ -7,10 +7,10 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use luajit_ripper::path::PathExt;
 use walkdir::WalkDir;
 
 use crate::cli::Error;
+use crate::cli::path::PathExt;
 use crate::cli::paths::{DUMP_EXTENSION, SOURCE_EXTENSION};
 
 // MARK: input

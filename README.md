@@ -53,7 +53,9 @@ let source = decompile(&dump, &Options::default()).expect("the chunk should deco
 print!("{source}");
 ```
 
-The stages are public as well, so a caller that wants a disassembly, or wants to work on the graph itself, can stop halfway. Every stage reads and writes the same arena, which the caller owns and releases in one go:
+When decompiling many chunks or inspecting metadata such as the chunk name and recovery status, `decompile_in` reuses a caller-owned `Allocator` and returns `Decompiled { source, chunk_name, recovered }`.
+
+The bytecode and disassembly stages are public as well, so a caller that only needs a dump parsed or disassembled can stop before AST reconstruction. Both share the same arena, which the caller owns and releases in one go:
 
 ```rust
 use oxc_allocator::Allocator;
@@ -68,12 +70,10 @@ print!("{}", listing::dump(&chunk));
 | - | - |
 | `bytecode` | Parses the dump into prototypes, instructions and constants. |
 | `listing` | Renders the parsed dump as a disassembly, byte for byte what `luajit -bl` writes. |
-| `ast` | Builds a control flow graph and rewrites it back into structured statements. |
-| `lua` | Renders the structured AST as source text. |
 
 #### Options
 
-`Options` is what changes the output; `decompile_ast` takes the same options when the graph is being driven by hand.
+`Options` controls how source is emitted:
 
 | Field | Default | Effect |
 | - | - | - |

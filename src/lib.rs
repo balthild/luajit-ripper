@@ -38,7 +38,6 @@
 //! one version of the bytecode.
 
 mod error;
-pub mod path;
 
 pub mod bytecode;
 pub mod listing;
@@ -51,6 +50,7 @@ pub mod lua;
 
 use oxc_allocator::Allocator;
 
+use crate::ast::ext::*;
 use crate::ast::nodes::{ArenaNode, Node};
 use crate::ast::unwarper::Recovery;
 pub use crate::error::{Error, Result};
@@ -99,6 +99,17 @@ impl Default for Options {
     }
 }
 
+/// Output of decompiling a LuaJIT bytecode dump.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decompiled {
+    /// The decompiled Lua source.
+    pub source: String,
+    /// The chunk name recorded in the dump header, if present.
+    pub chunk_name: Option<String>,
+    /// Whether any function in the chunk had to be recovered or marked failed.
+    pub recovered: bool,
+}
+
 /// Decompiles a raw LuaJIT bytecode dump into Lua source.
 ///
 /// The result is a complete chunk: running it defines everything the original
@@ -109,14 +120,31 @@ impl Default for Options {
 /// when this function returns.
 pub fn decompile(data: &[u8], options: &Options) -> Result<String> {
     let alloc = Allocator::new();
-    let chunk = bytecode::parse(&alloc, data)?;
-    let root = ast::builder::build(&alloc, &chunk)?;
-    decompile_ast(&alloc, root, options)
+    decompile_in(&alloc, data, options).map(|decompiled| decompiled.source)
+}
+
+/// Decompiles a raw LuaJIT bytecode dump using a caller-owned arena.
+///
+/// This is the arena-reusing counterpart of [`decompile`], returning the chunk
+/// name and recovery status alongside the rendered source so callers such as
+/// batch drivers can inspect them without touching internal AST APIs.
+pub fn decompile_in(alloc: &Allocator, data: &[u8], options: &Options) -> Result<Decompiled> {
+    let chunk = bytecode::parse(alloc, data)?;
+    let chunk_name = chunk.header.name.map(str::to_owned);
+    let root = ast::builder::build(alloc, &chunk)?;
+    let source = decompile_ast(alloc, root, options)?;
+    let recovered = root.iter_nodes().any(|node| node.has_recovery());
+    Ok(Decompiled {
+        source,
+        chunk_name,
+        recovered,
+    })
 }
 
 /// Decompiles an AST that the builder has already produced.
 ///
 /// The AST has to live in `alloc`, because the passes allocate new nodes in it.
+#[doc(hidden)]
 pub fn decompile_ast<'a>(
     alloc: &'a Allocator,
     root: ArenaNode<'a>,
