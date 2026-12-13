@@ -98,7 +98,7 @@ pub fn unwarp_expressions<'a>(
                     return Err(error);
                 }
                 recovery.report();
-                start.mark_error();
+                start.borrow_mut().mark_error();
                 (Vec::new(), Vec::new())
             }
         };
@@ -804,7 +804,7 @@ fn unwarp_expressions_pack<'a>(
                 return Err(error);
             }
             recovery.report();
-            start.mark_error();
+            start.borrow_mut().mark_error();
         }
 
         if is_special {

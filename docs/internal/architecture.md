@@ -51,12 +51,15 @@ lua::writer::write_function -- Emits Lua source text
   `ArenaBox` (> 24 bytes). There are no free constructor functions.
 - `ArenaNode` is `struct { inner: &'a RefCell<Node<'a>> }`. Identity is `ArenaNode::key()`
   (`RefCell::as_ptr().addr()`).
-- `AsNode<'a>` returns `Option<impl Deref<Target = Node<'a>>>` and provides read-only variant
-  predicates (`NodeKindExt`), structural/metadata accessors (`NodeAccessorExt`), and list/block
-  accessors (`NodeListExt`, `NodeBlockExt`) via blanket implementations.
-- Mutators are inherent `&mut self` methods on `Node`: `set_target`, `list_set_contents`,
-  `block_set_contents`, `block_set_warp`. Callers with `ArenaNode` write
-  `node.borrow_mut().<mutator>(..)`.
+- `AsNode<'a>` is implemented for `Node`, `ArenaNode`, `&T`, and `Option<T>` for read-only queries
+  (`NodeKindExt`, `NodeAccessorExt`, `NodeBlockExt`, `NodeListExt`).
+- All single-node mutators are inherent `&mut self` methods on `Node`: `set_target`, `set_meta`,
+  `mark_error`, `mark_failure`, `list_set_contents`, `block_set_contents`, `block_set_warp`. Callers
+  with `ArenaNode` write `node.borrow_mut().<mutator>(..)`, keeping `RefCell` mutable borrow
+  boundaries explicit and preventing silent no-op writes on `Option`.
+- `ArenaNode` inherent methods are limited to identity (`key`), borrowing (`borrow`/`borrow_mut`),
+  typed constructors (`new_*`), and graph-level traversals (`traverse`, `iter_nodes`, `deep_clone`,
+  `functions`).
 - `Block.meta.addr` must stay 0. `Node::addr()` feeds `locals::process_worthy_node`, which treats
   any node with an address as a statement boundary; giving blocks non-zero addresses shifts where
   locals are named.

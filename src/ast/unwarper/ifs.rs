@@ -140,7 +140,7 @@ fn unwarp_if_region<'a>(
                 return Err(error);
             }
             recovery.report();
-            start.mark_error();
+            start.borrow_mut().mark_error();
         }
 
         if is_end {

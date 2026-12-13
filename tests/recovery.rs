@@ -77,7 +77,7 @@ fn a_marked_statement_is_pointed_out_in_the_output() {
         "an unmarked function must not carry the comment: {clean}"
     );
 
-    statement.mark_error();
+    statement.borrow_mut().mark_error();
     assert!(statement.has_error(), "the mark has to stick");
 
     let marked = render(root);
@@ -97,7 +97,7 @@ fn a_marker_survives_a_deep_clone() {
     // mark on the original has to come along, or the loss it records would be
     // reported in only one of the two places.
     let statement = assignment("a", 1);
-    statement.mark_error();
+    statement.borrow_mut().mark_error();
 
     let copy = statement.deep_clone(support::arena());
     assert!(copy.has_error(), "the copy carries the mark");
@@ -112,10 +112,10 @@ fn marking_a_list_or_a_primitive_is_harmless() {
     let primitive = ArenaNode::new_primitive(support::arena(), PrimitiveKind::Nil);
 
     assert!(!list.has_error());
-    list.mark_error();
+    list.borrow_mut().mark_error();
     assert!(!list.has_error());
 
-    primitive.mark_error();
+    primitive.borrow_mut().mark_error();
     assert!(!primitive.has_error());
 }
 
@@ -198,7 +198,7 @@ fn deep_clone_copies_if_elseifs() {
         other => panic!("expected an elseif node, got {}", other.kind()),
     }
 
-    copied_elseif.mark_error();
+    copied_elseif.borrow_mut().mark_error();
     assert!(
         !elseif.has_error(),
         "mutating the clone leaves the original untouched"

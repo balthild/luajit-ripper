@@ -65,28 +65,28 @@ impl<'a> Node<'a> {
 
 // MARK: recovery markers
 
-impl<'a> ArenaNode<'a> {
+impl<'a> Node<'a> {
     /// Records that a pass gave up on this node.
-    pub fn mark_error(self) {
-        if let Some(meta) = self.borrow_mut().meta_mut() {
+    pub fn mark_error(&mut self) {
+        if let Some(meta) = self.meta_mut() {
             meta.error_here = true;
         }
     }
 
     /// Records that this node's function could not be decompiled.
-    pub fn mark_failure(self) {
-        if let Some(meta) = self.borrow_mut().meta_mut() {
+    pub fn mark_failure(&mut self) {
+        if let Some(meta) = self.meta_mut() {
             meta.failed_here = true;
         }
     }
 }
 
-/// Whether `node` carries the mark [`ArenaNode::mark_error`] leaves.
+/// Whether `node` carries the mark [`Node::mark_error`] leaves.
 fn node_has_error(node: &Node<'_>) -> bool {
     node.meta().is_some_and(|meta| meta.error_here)
 }
 
-/// Whether `node` carries the mark [`ArenaNode::mark_failure`] leaves.
+/// Whether `node` carries the mark [`Node::mark_failure`] leaves.
 fn node_has_failure(node: &Node<'_>) -> bool {
     node.meta().is_some_and(|meta| meta.failed_here)
 }
@@ -810,10 +810,28 @@ mod tests {
         );
 
         assert!(!node.has_error() && !node.has_failure() && !node.has_recovery());
-        node.mark_error();
+        node.borrow_mut().mark_error();
         assert!(node.has_error() && node.has_recovery());
         assert!(!node.has_failure());
-        node.mark_failure();
+        node.borrow_mut().mark_failure();
         assert!(node.has_failure() && node.has_recovery());
+    }
+
+    #[test]
+    fn as_node_covers_references_and_options_generically() {
+        fn is_prim<'a>(n: impl AsNode<'a>) -> bool {
+            n.is_primitive()
+        }
+
+        let alloc = &Allocator::new();
+        let node = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
+        let opt = Some(node);
+        let node_ref = &node;
+        let opt_ref = &opt;
+
+        assert!(is_prim(node_ref));
+        assert!(is_prim(&*node.borrow()));
+        assert!(is_prim(opt.as_ref()));
+        assert!(is_prim(opt_ref));
     }
 }

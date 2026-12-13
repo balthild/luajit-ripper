@@ -174,7 +174,7 @@ pub fn unwarp<'a>(
 
 /// Opens a function with a call that raises, keeping what was recovered.
 fn report_incomplete<'a>(alloc: &'a Allocator, function: ArenaNode<'a>) {
-    function.mark_failure();
+    function.borrow_mut().mark_failure();
 
     let call = super::helpers::new_error_call(alloc, super::helpers::INCOMPLETE_MESSAGE);
 
@@ -237,7 +237,7 @@ fn mark_function_failed<'a>(alloc: &'a Allocator, function: ArenaNode<'a>) {
     // so nothing that reads the source can tell it apart from a function that
     // was decompiled. `has_recovery` is what tells a caller the chunk it just
     // got back is only partly decompiled.
-    function.mark_failure();
+    function.borrow_mut().mark_failure();
 
     if let Node::FunctionDefinition(inner) = &mut *function.borrow_mut() {
         inner.statements.borrow_mut().list_set_contents([call]);
@@ -594,7 +594,7 @@ pub fn glue_flows(root: ArenaNode<'_>) -> Result<()> {
             }
             if error_pending {
                 if let Some(first) = block.block_first() {
-                    first.mark_error();
+                    first.borrow_mut().mark_error();
                 }
                 error_pending = false;
             }

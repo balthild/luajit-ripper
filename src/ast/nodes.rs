@@ -1082,9 +1082,10 @@ pub struct NumericLoopWarp<'a> {
 
 /// A value that may hold a node.
 ///
-/// This is what lets one predicate be asked of a node, of a reference to one, or
-/// of an `Option` of either, so that a call site reads the same whichever of the
-/// four it happens to have. It is the bound of the `Node*Ext` traits.
+/// Implemented for [`Node`], [`ArenaNode`], shared references (`&T`), and
+/// `Option<T>` over any of them, so a read-only call site reads the same
+/// whichever wrapper it happens to hold. It is the bound of the `Node*Ext`
+/// traits.
 ///
 /// The node comes back behind a [`Deref`]: a [`Node`] is handed over as itself,
 /// while an [`ArenaNode`] borrows the [`RefCell`](std::cell::RefCell) it points
@@ -1100,33 +1101,21 @@ impl<'a> AsNode<'a> for Node<'a> {
     }
 }
 
-impl<'a> AsNode<'a> for Option<Node<'a>> {
-    fn as_node(&self) -> Option<impl Deref<Target = Node<'a>>> {
-        self.as_ref()
-    }
-}
-
-impl<'a> AsNode<'a> for Option<&Node<'a>> {
-    fn as_node(&self) -> Option<impl Deref<Target = Node<'a>>> {
-        *self
-    }
-}
-
 impl<'a> AsNode<'a> for ArenaNode<'a> {
     fn as_node(&self) -> Option<impl Deref<Target = Node<'a>>> {
         Some(self.borrow())
     }
 }
 
-impl<'a> AsNode<'a> for Option<ArenaNode<'a>> {
+impl<'a, T: AsNode<'a> + ?Sized> AsNode<'a> for &T {
     fn as_node(&self) -> Option<impl Deref<Target = Node<'a>>> {
-        Some(self.as_ref()?.borrow())
+        (**self).as_node()
     }
 }
 
-impl<'a> AsNode<'a> for Option<&ArenaNode<'a>> {
+impl<'a, T: AsNode<'a>> AsNode<'a> for Option<T> {
     fn as_node(&self) -> Option<impl Deref<Target = Node<'a>>> {
-        Some(self.as_ref()?.borrow())
+        self.as_ref()?.as_node()
     }
 }
 
