@@ -217,8 +217,9 @@ pub fn short_source_name(chunk: &Chunk) -> String {
 
 /// Renders a string constant the way LuaJIT's listing does.
 ///
-/// LuaJIT escapes control characters and truncates the escaped form to 40
-/// characters when the constant itself is longer than that.
+/// LuaJIT escapes control characters and truncates the escaped byte slice to 40
+/// bytes (mirroring `jit.bc`'s `string.sub(..., 1, 40)`) when the raw constant
+/// is longer than 40 bytes.
 fn quote_string(value: &[u8]) -> String {
     let mut escaped = Vec::with_capacity(value.len());
     for &byte in value {

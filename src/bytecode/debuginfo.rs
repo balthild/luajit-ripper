@@ -182,16 +182,15 @@ fn read_variable_info<'a>(
     let mut last_addr = 0u32;
 
     while reader.pos() < block_end {
-        let tag = reader.read_u8()?;
+        let tag = reader.peek_u8()?;
         let (kind, name) = if tag >= VARNAME__MAX {
-            let suffix = reader.read_zstring()?;
-            let mut name = String::with_capacity(suffix.len() + 1);
-            name.push(tag as char);
-            name.push_str(&String::from_utf8_lossy(suffix));
-            (VarKind::Visible, alloc.alloc_str(&name))
-        } else if tag == VARNAME_END {
-            return Ok(infos);
+            let raw = reader.read_zstring()?;
+            (VarKind::Visible, arena_str(alloc, raw))
         } else {
+            reader.read_u8()?;
+            if tag == VARNAME_END {
+                return Ok(infos);
+            }
             let name = INTERNAL_VARNAMES[tag as usize].unwrap_or("<unknown>");
             (VarKind::Internal, name)
         };
@@ -323,6 +322,25 @@ mod tests {
             (infos[1].start_addr, infos[1].end_addr),
             (infos[0].start_addr, infos[0].start_addr + 2)
         );
+    }
+
+    #[test]
+    fn reads_utf8_visible_names() {
+        let alloc = Allocator::default();
+        let mut utf8_data = "变量".as_bytes().to_vec();
+        utf8_data.extend_from_slice(&[0, 1, 2, VARNAME_END]);
+        let mut reader = Reader::new(&utf8_data);
+        let infos = read_variable_info(&alloc, &mut reader, utf8_data.len()).unwrap();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].name, "变量");
+        assert_eq!(infos[0].kind, VarKind::Visible);
+
+        let invalid_utf8 = [0xff, b'x', 0, 1, 2, VARNAME_END];
+        let mut reader = Reader::new(&invalid_utf8);
+        let infos = read_variable_info(&alloc, &mut reader, invalid_utf8.len()).unwrap();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].name, "\u{FFFD}x");
+        assert_eq!(infos[0].kind, VarKind::Visible);
     }
 
     #[test]

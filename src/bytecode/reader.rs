@@ -77,6 +77,14 @@ impl<'a> Reader<'a> {
         self.remaining() >= count
     }
 
+    /// Returns the next byte without advancing the cursor.
+    pub fn peek_u8(&self) -> Result<u8> {
+        self.data
+            .get(self.pos)
+            .copied()
+            .ok_or_else(|| self.truncated(1))
+    }
+
     /// Reads a single byte.
     pub fn read_u8(&mut self) -> Result<u8> {
         let byte = *self.data.get(self.pos).ok_or_else(|| self.truncated(1))?;
