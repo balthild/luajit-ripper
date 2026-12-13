@@ -14,7 +14,7 @@
 //! * A branch whose two targets turned out to be the same block is unreachable
 //!   and becomes a branch on the constant `false`.
 
-use oxc_allocator::{Allocator, ArenaBox};
+use oxc_allocator::Allocator;
 
 use super::ext::*;
 use super::helpers::{insert_table_record, is_equal};
@@ -77,16 +77,13 @@ fn merge_elseif<'a>(alloc: &'a Allocator, if_node: ArenaNode<'a>) {
         sub.else_block,
     );
 
-    let entry = ArenaNode::new(
+    let entry = ArenaNode::new_elseif(
         alloc,
-        Node::ElseIf(ArenaBox::new_in(
-            ElseIf {
-                expression,
-                then_block,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        ElseIf {
+            expression,
+            then_block,
+            meta: Meta::default(),
+        },
     );
 
     if let Node::If(inner) = &mut *if_node.borrow_mut() {
@@ -434,30 +431,24 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
 
         // The block needs a condition again: the true branch now skips the
         // block that used to hold the `false` constant.
-        let condition = ArenaNode::new(
+        let condition = ArenaNode::new_identifier(
             self.alloc,
-            Node::Identifier(ArenaBox::new_in(
-                Identifier::new(
-                    self.alloc,
-                    IdentifierKind::Slot,
-                    SLOT_FALSE,
-                    Meta::default(),
-                ),
-                &self.alloc,
-            )),
+            Identifier::new(
+                self.alloc,
+                IdentifierKind::Slot,
+                SLOT_FALSE,
+                Meta::default(),
+            ),
         );
-        let new_warp = ArenaNode::new(
+        let new_warp = ArenaNode::new_conditional_warp(
             self.alloc,
-            Node::ConditionalWarp(ArenaBox::new_in(
-                ConditionalWarp {
-                    condition: Some(condition),
-                    true_target: Some(next_block),
-                    false_target: Some(false_target),
-                    slot: Some(SLOT_FALSE),
-                    meta: Meta::new(warp.borrow().addr().unwrap_or(0), 0),
-                },
-                &self.alloc,
-            )),
+            ConditionalWarp {
+                condition: Some(condition),
+                true_target: Some(next_block),
+                false_target: Some(false_target),
+                slot: Some(SLOT_FALSE),
+                meta: Meta::new(warp.borrow().addr().unwrap_or(0), 0),
+            },
         );
         target.borrow_mut().block_set_warp(new_warp);
 
@@ -482,31 +473,22 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
             _ => (0, 0),
         };
 
-        let operand = ArenaNode::new(
+        let operand = ArenaNode::new_identifier(
             self.alloc,
-            Node::Identifier(ArenaBox::new_in(
-                Identifier::new(self.alloc, IdentifierKind::Slot, slot, Meta::default()),
-                &self.alloc,
-            )),
+            Identifier::new(self.alloc, IdentifierKind::Slot, slot, Meta::default()),
         );
-        let destination = ArenaNode::new(
+        let destination = ArenaNode::new_identifier(
             self.alloc,
-            Node::Identifier(ArenaBox::new_in(
-                Identifier::new(self.alloc, IdentifierKind::Slot, slot, Meta::default()),
-                &self.alloc,
-            )),
+            Identifier::new(self.alloc, IdentifierKind::Slot, slot, Meta::default()),
         );
-        let statement = ArenaNode::new(
+        let statement = ArenaNode::new_assignment(
             self.alloc,
-            Node::Assignment(ArenaBox::new_in(
-                Assignment {
-                    expressions: ArenaNode::new_expressions(self.alloc, vec![operand]),
-                    destinations: ArenaNode::new_variables(self.alloc, vec![destination]),
-                    kind: AssignmentKind::Normal,
-                    meta: Meta::default(),
-                },
-                &self.alloc,
-            )),
+            Assignment {
+                expressions: ArenaNode::new_expressions(self.alloc, vec![operand]),
+                destinations: ArenaNode::new_variables(self.alloc, vec![destination]),
+                kind: AssignmentKind::Normal,
+                meta: Meta::default(),
+            },
         );
 
         let false_target = block
@@ -514,25 +496,18 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
             .and_then(|warp| warp.conditional_targets())
             .and_then(|(_, false_target, _)| false_target);
 
-        let new_block = ArenaNode::new(
+        let new_block = ArenaNode::new_block(
             self.alloc,
-            Node::Block(ArenaBox::new_in(
-                Block::new(self.alloc, index + 1, address, address),
-                &self.alloc,
-            )),
+            Block::new(self.alloc, index + 1, address, address),
         );
-        let flow = ArenaNode::new(
+        let flow = ArenaNode::new_unconditional_warp(
             self.alloc,
-            Node::UnconditionalWarp(ArenaBox::new_in(
-                UnconditionalWarp {
-                    kind: UnconditionalWarpKind::Flow,
-                    target: false_target,
-                    is_uclo: false,
-                    uclo_base: None,
-                    meta: Meta::default(),
-                },
-                &self.alloc,
-            )),
+            UnconditionalWarp {
+                kind: UnconditionalWarpKind::Flow,
+                target: false_target,
+                uclo_base: None,
+                meta: Meta::default(),
+            },
         );
         if let Node::Block(inner) = &mut *new_block.borrow_mut() {
             inner.warpins_count = 1;
@@ -618,7 +593,9 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
                 continue;
             };
 
-            if warp.is_unconditional_warp_and(|inner| inner.is_uclo) && index + 1 < blocks.len() {
+            if warp.is_unconditional_warp_and(|inner| inner.is_uclo_jump())
+                && index + 1 < blocks.len()
+            {
                 self.note_uclo_return(&blocks, index);
             }
 

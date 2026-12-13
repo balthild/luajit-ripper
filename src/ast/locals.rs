@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use oxc_allocator::{Allocator, ArenaBox};
+use oxc_allocator::Allocator;
 
 use super::ext::*;
 use super::nodes::*;
@@ -354,17 +354,14 @@ impl<'a> LocalDefinitionsMarker<'a> {
                 self.alloc,
                 destinations[slot_index + 1..].iter().copied(),
             );
-            ArenaNode::new(
+            ArenaNode::new_assignment(
                 self.alloc,
-                Node::Assignment(ArenaBox::new_in(
-                    Assignment {
-                        expressions: inner.expressions,
-                        destinations: new_destinations,
-                        kind: inner.kind,
-                        meta: inner.meta,
-                    },
-                    &self.alloc,
-                )),
+                Assignment {
+                    expressions: inner.expressions,
+                    destinations: new_destinations,
+                    kind: inner.kind,
+                    meta: inner.meta,
+                },
             )
         };
 

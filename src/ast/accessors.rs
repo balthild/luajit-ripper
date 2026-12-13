@@ -522,24 +522,20 @@ node_predicates! {
 
 #[cfg(test)]
 mod tests {
-    use oxc_allocator::{Allocator, ArenaBox};
+    use oxc_allocator::Allocator;
 
     use super::*;
 
     /// An unconditional warp of the given kind, with no target.
     fn warp<'a>(alloc: &'a Allocator, kind: UnconditionalWarpKind) -> ArenaNode<'a> {
-        ArenaNode::new(
+        ArenaNode::new_unconditional_warp(
             alloc,
-            Node::UnconditionalWarp(ArenaBox::new_in(
-                UnconditionalWarp {
-                    kind,
-                    target: None,
-                    is_uclo: false,
-                    uclo_base: None,
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            UnconditionalWarp {
+                kind,
+                target: None,
+                uclo_base: None,
+                meta: Meta::default(),
+            },
         )
     }
 
@@ -623,15 +619,12 @@ mod tests {
         );
 
         // A constant is not a primitive, whatever it holds.
-        let zero = ArenaNode::new(
+        let zero = ArenaNode::new_constant(
             alloc,
-            Node::Constant(ArenaBox::new_in(
-                Constant {
-                    value: ConstantValue::Integer(0),
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            Constant {
+                value: ConstantValue::Integer(0),
+                meta: Meta::default(),
+            },
         );
         assert!(
             !zero.is_primitive_nil() && !zero.is_primitive_true() && !zero.is_primitive_false()
@@ -641,25 +634,19 @@ mod tests {
     #[test]
     fn a_string_constant_is_told_from_another_constant() {
         let alloc = &Allocator::new();
-        let text = ArenaNode::new(
+        let text = ArenaNode::new_constant(
             alloc,
-            Node::Constant(ArenaBox::new_in(
-                Constant {
-                    value: ConstantValue::String(b"name"),
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            Constant {
+                value: ConstantValue::String(b"name"),
+                meta: Meta::default(),
+            },
         );
-        let number = ArenaNode::new(
+        let number = ArenaNode::new_constant(
             alloc,
-            Node::Constant(ArenaBox::new_in(
-                Constant {
-                    value: ConstantValue::Integer(1),
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            Constant {
+                value: ConstantValue::Integer(1),
+                meta: Meta::default(),
+            },
         );
 
         // Both are constants, and only one of them holds a string.
@@ -729,7 +716,7 @@ mod tests {
         assert!(jump.is_unconditional_warp_and(|warp| warp.target.is_some()));
         assert!(
             jump.borrow()
-                .is_unconditional_warp_and(|warp| !warp.is_uclo)
+                .is_unconditional_warp_and(|warp| !warp.is_uclo_jump())
         );
     }
 
@@ -768,15 +755,12 @@ mod tests {
     fn an_end_warp_needs_to_be_asked_for() {
         let alloc = &Allocator::new();
         let target = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
-        let end = ArenaNode::new(
+        let end = ArenaNode::new_end_warp(
             alloc,
-            Node::EndWarp(ArenaBox::new_in(
-                EndWarp {
-                    target: Some(target),
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            EndWarp {
+                target: Some(target),
+                meta: Meta::default(),
+            },
         );
         assert!(end.warp_target().is_none());
         assert_eq!(end.warp_target_or_end(), Some(target));
@@ -787,18 +771,15 @@ mod tests {
     fn a_conditional_reports_both_branches() {
         let alloc = &Allocator::new();
         let false_branch = ArenaNode::new_primitive(alloc, PrimitiveKind::False);
-        let node = ArenaNode::new(
+        let node = ArenaNode::new_conditional_warp(
             alloc,
-            Node::ConditionalWarp(ArenaBox::new_in(
-                ConditionalWarp {
-                    condition: None,
-                    true_target: None,
-                    false_target: Some(false_branch),
-                    slot: Some(3),
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            ConditionalWarp {
+                condition: None,
+                true_target: None,
+                false_target: Some(false_branch),
+                slot: Some(3),
+                meta: Meta::default(),
+            },
         );
 
         // A branch is described by its false target, so that is what
@@ -817,15 +798,12 @@ mod tests {
     #[test]
     fn the_recovery_markers_read_the_same_from_a_reference() {
         let alloc = &Allocator::new();
-        let node = ArenaNode::new(
+        let node = ArenaNode::new_noop(
             alloc,
-            Node::NoOp(ArenaBox::new_in(
-                NoOp {
-                    is_placeholder: false,
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            NoOp {
+                is_placeholder: false,
+                meta: Meta::default(),
+            },
         );
 
         assert!(!node.has_error() && !node.has_failure() && !node.has_recovery());

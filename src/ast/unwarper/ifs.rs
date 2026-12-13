@@ -13,7 +13,7 @@
 
 use std::collections::HashSet;
 
-use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
+use oxc_allocator::{Allocator, ArenaVec};
 
 use super::super::ext::*;
 use super::super::nodes::*;
@@ -210,18 +210,15 @@ fn unwarp_if_statement<'a>(
 ) -> Result<()> {
     let (expression, body, false_target) =
         extract_if_expression(alloc, start, body, end, topmost_end)?;
-    let if_node = ArenaNode::new(
+    let if_node = ArenaNode::new_if(
         alloc,
-        Node::If(ArenaBox::new_in(
-            If {
-                expression,
-                then_block: ArenaNode::new_statements(alloc, []),
-                elseifs: ArenaVec::from_iter_in([], &alloc),
-                else_block: ArenaNode::new_statements(alloc, []),
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        If {
+            expression,
+            then_block: ArenaNode::new_statements(alloc, []),
+            elseifs: ArenaVec::from_iter_in([], &alloc),
+            else_block: ArenaNode::new_statements(alloc, []),
+            meta: Meta::default(),
+        },
     );
 
     // A `false` target that the `then` branch falls straight into is not an

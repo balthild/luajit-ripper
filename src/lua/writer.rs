@@ -19,7 +19,7 @@
 
 use std::collections::HashSet;
 
-use oxc_allocator::{Allocator, ArenaBox};
+use oxc_allocator::Allocator;
 
 use crate::ast::ext::*;
 use crate::ast::nodes::*;
@@ -364,28 +364,22 @@ impl<'a, 'c> Writer<'a, 'c> {
                 _ => first,
             };
             if !value.is_primitive_nil() {
-                let key = crate::ast::nodes::ArenaNode::new(
+                let key = crate::ast::nodes::ArenaNode::new_constant(
                     self.alloc,
-                    Node::Constant(ArenaBox::new_in(
-                        Constant {
-                            value: ConstantValue::Integer(0),
-                            meta: Meta::default(),
-                        },
-                        &self.alloc,
-                    )),
+                    Constant {
+                        value: ConstantValue::Integer(0),
+                        meta: Meta::default(),
+                    },
                 );
                 contents.insert(
                     0,
-                    crate::ast::nodes::ArenaNode::new(
+                    crate::ast::nodes::ArenaNode::new_table_record(
                         self.alloc,
-                        Node::TableRecord(ArenaBox::new_in(
-                            TableRecord {
-                                key,
-                                value,
-                                meta: Meta::default(),
-                            },
-                            &self.alloc,
-                        )),
+                        TableRecord {
+                            key,
+                            value,
+                            meta: Meta::default(),
+                        },
                     ),
                 );
             }

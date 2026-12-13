@@ -4,7 +4,7 @@
 //! without comparing identity, folding a value into a table constructor, and
 //! checking whether a subtree reads a given table.
 
-use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
+use oxc_allocator::{Allocator, ArenaVec};
 
 use super::ext::*;
 use super::nodes::*;
@@ -148,30 +148,24 @@ pub fn insert_table_record<'a>(
         // `t = {nil, x}` uses an explicit nil for the hole at index one.
         if position == 1 && array_contents.is_empty() {
             let nil = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
-            array_contents.push(ArenaNode::new(
+            array_contents.push(ArenaNode::new_array_record(
                 alloc,
-                Node::ArrayRecord(ArenaBox::new_in(
-                    ArrayRecord {
-                        value: nil,
-                        meta: Meta::default(),
-                    },
-                    &alloc,
-                )),
+                ArrayRecord {
+                    value: nil,
+                    meta: Meta::default(),
+                },
             ));
         }
 
         if position > array_contents.len() {
             array.borrow_mut().list_set_contents(alloc, array_contents);
         } else {
-            let record = ArenaNode::new(
+            let record = ArenaNode::new_array_record(
                 alloc,
-                Node::ArrayRecord(ArenaBox::new_in(
-                    ArrayRecord {
-                        value,
-                        meta: Meta::default(),
-                    },
-                    &alloc,
-                )),
+                ArrayRecord {
+                    value,
+                    meta: Meta::default(),
+                },
             );
 
             if array_contents.is_empty() || position == array_contents.len() {
@@ -205,16 +199,13 @@ pub fn insert_table_record<'a>(
 
     // Records are not as critical as array entries: whatever the order, both
     // values end up in the table.
-    let record = ArenaNode::new(
+    let record = ArenaNode::new_table_record(
         alloc,
-        Node::TableRecord(ArenaBox::new_in(
-            TableRecord {
-                key,
-                value,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        TableRecord {
+            key,
+            value,
+            meta: Meta::default(),
+        },
     );
 
     let mut records_contents = records.list_contents();
@@ -250,43 +241,34 @@ pub const INCOMPLETE_MESSAGE: &[u8] = b"Decompilation incomplete";
 
 /// Builds an `error(message)` call statement.
 pub fn new_error_call<'a>(alloc: &'a Allocator, message: &[u8]) -> ArenaNode<'a> {
-    let error_name = ArenaNode::new(
+    let error_name = ArenaNode::new_identifier(
         alloc,
-        Node::Identifier(ArenaBox::new_in(
-            Identifier {
-                kind: IdentifierKind::Builtin,
-                name: Some("error"),
-                slot: 0,
-                id: None,
-                possible_ids: ArenaVec::new_in(&alloc),
-                local_end: None,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        Identifier {
+            kind: IdentifierKind::Builtin,
+            name: Some("error"),
+            slot: 0,
+            id: None,
+            possible_ids: ArenaVec::new_in(&alloc),
+            local_end: None,
+            meta: Meta::default(),
+        },
     );
 
-    let message = ArenaNode::new(
+    let message = ArenaNode::new_constant(
         alloc,
-        Node::Constant(ArenaBox::new_in(
-            Constant {
-                value: ConstantValue::String(alloc.alloc_slice_copy(message)),
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        Constant {
+            value: ConstantValue::String(alloc.alloc_slice_copy(message)),
+            meta: Meta::default(),
+        },
     );
 
-    ArenaNode::new(
+    ArenaNode::new_call(
         alloc,
-        Node::FunctionCall(ArenaBox::new_in(
-            FunctionCall {
-                function: error_name,
-                arguments: ArenaNode::new_statements(alloc, [message]),
-                is_method: false,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        FunctionCall {
+            function: error_name,
+            arguments: ArenaNode::new_statements(alloc, [message]),
+            is_method: false,
+            meta: Meta::default(),
+        },
     )
 }

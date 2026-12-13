@@ -11,24 +11,21 @@ use luajit_ripper::ast::ext::*;
 use luajit_ripper::ast::nodes::*;
 use luajit_ripper::bytecode::DebugInfo;
 use luajit_ripper::lua::writer;
-use oxc_allocator::{ArenaBox, ArenaVec};
+use oxc_allocator::ArenaVec;
 
 /// Builds a function definition holding `contents`.
 fn function(contents: Vec<ArenaNode<'static>>) -> ArenaNode<'static> {
     let alloc = support::arena();
-    ArenaNode::new(
+    ArenaNode::new_function_definition(
         alloc,
-        Node::FunctionDefinition(ArenaBox::new_in(
-            FunctionDefinition {
-                arguments: ArenaNode::new_identifiers(alloc, Vec::new()),
-                statements: ArenaNode::new_statements(alloc, contents),
-                upvalues: ArenaVec::new_in(&alloc),
-                debug: alloc.alloc(DebugInfo::new_in(alloc)),
-                instruction_count: 0,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        FunctionDefinition {
+            arguments: ArenaNode::new_identifiers(alloc, Vec::new()),
+            statements: ArenaNode::new_statements(alloc, contents),
+            upvalues: ArenaVec::new_in(&alloc),
+            debug: alloc.alloc(DebugInfo::new_in(alloc)),
+            instruction_count: 0,
+            meta: Meta::default(),
+        },
     )
 }
 
@@ -36,39 +33,30 @@ fn function(contents: Vec<ArenaNode<'static>>) -> ArenaNode<'static> {
 fn assignment(name: &str, value: i32) -> ArenaNode<'static> {
     let alloc = support::arena();
 
-    let destination = ArenaNode::new(
+    let destination = ArenaNode::new_identifier(
         alloc,
-        Node::Identifier(ArenaBox::new_in(
-            Identifier::new(alloc, IdentifierKind::Local, 0, Meta::default()),
-            &alloc,
-        )),
+        Identifier::new(alloc, IdentifierKind::Local, 0, Meta::default()),
     );
     if let Node::Identifier(inner) = &mut *destination.borrow_mut() {
         inner.name = Some(alloc.alloc_str(name));
     }
 
-    let source = ArenaNode::new(
+    let source = ArenaNode::new_constant(
         alloc,
-        Node::Constant(ArenaBox::new_in(
-            Constant {
-                value: ConstantValue::Integer(value),
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        Constant {
+            value: ConstantValue::Integer(value),
+            meta: Meta::default(),
+        },
     );
 
-    ArenaNode::new(
+    ArenaNode::new_assignment(
         alloc,
-        Node::Assignment(ArenaBox::new_in(
-            Assignment {
-                expressions: ArenaNode::new_expressions(alloc, vec![source]),
-                destinations: ArenaNode::new_variables(alloc, vec![destination]),
-                kind: AssignmentKind::Normal,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        Assignment {
+            expressions: ArenaNode::new_expressions(alloc, vec![source]),
+            destinations: ArenaNode::new_variables(alloc, vec![destination]),
+            kind: AssignmentKind::Normal,
+            meta: Meta::default(),
+        },
     )
 }
 
@@ -139,13 +127,7 @@ fn a_cloned_graph_jumps_within_itself() {
     // passes, so a copy left pointing into it would be changed under its feet.
     let alloc = support::arena();
     let block = |index: u32, address: u32| {
-        ArenaNode::new(
-            alloc,
-            Node::Block(ArenaBox::new_in(
-                Block::new(alloc, index, address, address),
-                &alloc,
-            )),
-        )
+        ArenaNode::new_block(alloc, Block::new(alloc, index, address, address))
     };
 
     let first = block(0, 1);

@@ -20,7 +20,7 @@
 
 use std::collections::HashSet;
 
-use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
+use oxc_allocator::{Allocator, ArenaVec};
 
 use super::super::ext::*;
 use super::super::helpers::is_equal;
@@ -801,23 +801,20 @@ fn unwarp_expressions_pack<'a>(
                 Node::Block(inner) => inner.last_address,
                 _ => 0,
             };
-            let temporary = ArenaNode::new(
+            let temporary = ArenaNode::new_block(
                 alloc,
-                Node::Block(ArenaBox::new_in(
-                    Block {
-                        index: blocks[start_index + 1].block_index(),
-                        first_address,
-                        last_address,
-                        last_body_address: 0,
-                        warpins_count: blocks[start_index + 1].block_warpins(),
-                        is_loop: false,
-                        uclo_closes: ArenaVec::new_in(&alloc),
-                        contents: ArenaVec::from_iter_in([], &alloc),
-                        warp: blocks[end_index - 1].block_warp(),
-                        meta: Meta::default(),
-                    },
-                    &alloc,
-                )),
+                Block {
+                    index: blocks[start_index + 1].block_index(),
+                    first_address,
+                    last_address,
+                    last_body_address: 0,
+                    warpins_count: blocks[start_index + 1].block_warpins(),
+                    is_loop: false,
+                    uclo_closes: ArenaVec::new_in(&alloc),
+                    contents: ArenaVec::from_iter_in([], &alloc),
+                    warp: blocks[end_index - 1].block_warp(),
+                    meta: Meta::default(),
+                },
             );
 
             let mut contents = Vec::new();
@@ -962,17 +959,14 @@ fn unwarp_logical_expression<'a>(
         compile_expression(alloc, &parts, Some(end), true_terminator, false_terminator)?;
 
     let destination = slot.deep_clone(alloc);
-    let assignment = ArenaNode::new(
+    let assignment = ArenaNode::new_assignment(
         alloc,
-        Node::Assignment(ArenaBox::new_in(
-            Assignment {
-                expressions: ArenaNode::new_expressions(alloc, vec![expression]),
-                destinations: ArenaNode::new_variables(alloc, vec![destination]),
-                kind: AssignmentKind::Normal,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        Assignment {
+            expressions: ArenaNode::new_expressions(alloc, vec![expression]),
+            destinations: ArenaNode::new_variables(alloc, vec![destination]),
+            kind: AssignmentKind::Normal,
+            meta: Meta::default(),
+        },
     );
 
     let mut contents = start.block_contents();
@@ -1066,17 +1060,14 @@ fn optimise_expression_skipping<'a>(
     let mut children = find_binary_operator_children(expression, kind);
     let mut result = children.remove(0);
     for child in children {
-        let next = ArenaNode::new(
+        let next = ArenaNode::new_binary(
             alloc,
-            Node::BinaryOperator(ArenaBox::new_in(
-                BinaryOperator {
-                    kind,
-                    left: result,
-                    right: child,
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            BinaryOperator {
+                kind,
+                left: result,
+                right: child,
+                meta: Meta::default(),
+            },
         );
         result = next;
     }
@@ -1636,16 +1627,13 @@ pub(super) fn invert<'a>(alloc: &'a Allocator, expression: ArenaNode<'a>) -> Res
             }
             Ok(copy)
         }
-        _ => Ok(ArenaNode::new(
+        _ => Ok(ArenaNode::new_unary(
             alloc,
-            Node::UnaryOperator(ArenaBox::new_in(
-                UnaryOperator {
-                    kind: UnaryOperatorKind::Not,
-                    operand: expression,
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            UnaryOperator {
+                kind: UnaryOperatorKind::Not,
+                operand: expression,
+                meta: Meta::default(),
+            },
         )),
     }
 }
@@ -1659,17 +1647,14 @@ fn assemble_expression<'a>(alloc: &'a Allocator, parts: &[Part<'a>]) -> Result<A
         return Err(internal("a logical expression with a missing operand"));
     }
 
-    let mut result = ArenaNode::new(
+    let mut result = ArenaNode::new_binary(
         alloc,
-        Node::BinaryOperator(ArenaBox::new_in(
-            BinaryOperator {
-                kind: operator_of(&parts[parts.len() - 2])?,
-                left: assemble_part(alloc, parts[parts.len() - 3].clone())?,
-                right: assemble_part(alloc, parts[parts.len() - 1].clone())?,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        BinaryOperator {
+            kind: operator_of(&parts[parts.len() - 2])?,
+            left: assemble_part(alloc, parts[parts.len() - 3].clone())?,
+            right: assemble_part(alloc, parts[parts.len() - 1].clone())?,
+            meta: Meta::default(),
+        },
     );
 
     let mut i = parts.len() as i64 - 4;
@@ -1677,17 +1662,14 @@ fn assemble_expression<'a>(alloc: &'a Allocator, parts: &[Part<'a>]) -> Result<A
         let operator = operator_of(&parts[i as usize])?;
         let component = assemble_part(alloc, parts[i as usize - 1].clone())?;
 
-        result = ArenaNode::new(
+        result = ArenaNode::new_binary(
             alloc,
-            Node::BinaryOperator(ArenaBox::new_in(
-                BinaryOperator {
-                    kind: operator,
-                    left: component,
-                    right: result,
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            BinaryOperator {
+                kind: operator,
+                left: component,
+                right: result,
+                meta: Meta::default(),
+            },
         );
 
         i -= 2;

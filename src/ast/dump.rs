@@ -177,7 +177,7 @@ pub fn write_node(out: &mut String, node: ArenaNode<'_>, depth: usize) {
                     .as_ref()
                     .map(|block| describe_block(*block))
                     .unwrap_or_else(|| "?".to_string()),
-                inner.is_uclo
+                inner.is_uclo_jump()
             );
         }
         Node::ConditionalWarp(inner) => {

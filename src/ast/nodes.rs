@@ -78,11 +78,11 @@ pub enum Node<'a> {
     /// A function call used as a statement.
     FunctionCall(ArenaBox<'a, FunctionCall<'a>>),
     /// A `return` statement.
-    Return(ArenaBox<'a, Return<'a>>),
+    Return(Return<'a>),
     /// A `break` statement.
     Break,
     /// A no-op, used as a placeholder for empty blocks.
-    NoOp(ArenaBox<'a, NoOp>),
+    NoOp(NoOp),
     /// An `if` statement.
     If(ArenaBox<'a, If<'a>>),
     /// A `while` loop.
@@ -116,9 +116,9 @@ pub enum Node<'a> {
     /// A binary operator.
     BinaryOperator(ArenaBox<'a, BinaryOperator<'a>>),
     /// A unary operator.
-    UnaryOperator(ArenaBox<'a, UnaryOperator<'a>>),
+    UnaryOperator(UnaryOperator<'a>),
     /// An array element inside a table constructor.
-    ArrayRecord(ArenaBox<'a, ArrayRecord<'a>>),
+    ArrayRecord(ArrayRecord<'a>),
     /// A key/value pair inside a table constructor.
     TableRecord(ArenaBox<'a, TableRecord<'a>>),
 
@@ -134,7 +134,29 @@ pub enum Node<'a> {
     /// A numeric `for` loop head.
     NumericLoopWarp(ArenaBox<'a, NumericLoopWarp<'a>>),
     /// The end of a function.
-    EndWarp(ArenaBox<'a, EndWarp<'a>>),
+    EndWarp(EndWarp<'a>),
+}
+
+macro_rules! meta_accessor {
+    ($($variant:ident),+ $(,)?) => {
+        /// The metadata of this node, if it carries any.
+        ///
+        /// List nodes, unit variants, and `Primitive` carry none.
+        pub fn meta(&self) -> Option<&Meta> {
+            match self {
+                $(Node::$variant(inner) => Some(&inner.meta),)+
+                _ => None,
+            }
+        }
+
+        /// The metadata of this node, for mutation.
+        pub fn meta_mut(&mut self) -> Option<&mut Meta> {
+            match self {
+                $(Node::$variant(inner) => Some(&mut inner.meta),)+
+                _ => None,
+            }
+        }
+    };
 }
 
 impl<'a> Node<'a> {
@@ -188,70 +210,32 @@ impl<'a> Node<'a> {
             Node::EndWarp(_) => "end warp",
         }
     }
-    /// The metadata of this node, if it carries any.
-    ///
-    /// List nodes and `Primitive` carry none.
-    pub fn meta(&self) -> Option<&Meta> {
-        match self {
-            Node::Assignment(inner) => Some(&inner.meta),
-            Node::FunctionCall(inner) => Some(&inner.meta),
-            Node::Return(inner) => Some(&inner.meta),
-            Node::NoOp(inner) => Some(&inner.meta),
-            Node::If(inner) => Some(&inner.meta),
-            Node::ElseIf(inner) => Some(&inner.meta),
-            Node::While(inner) => Some(&inner.meta),
-            Node::RepeatUntil(inner) => Some(&inner.meta),
-            Node::NumericFor(inner) => Some(&inner.meta),
-            Node::IteratorFor(inner) => Some(&inner.meta),
-            Node::FunctionDefinition(inner) => Some(&inner.meta),
-            Node::Identifier(inner) => Some(&inner.meta),
-            Node::TableElement(inner) => Some(&inner.meta),
-            Node::Constant(inner) => Some(&inner.meta),
-            Node::TableConstructor(inner) => Some(&inner.meta),
-            Node::BinaryOperator(inner) => Some(&inner.meta),
-            Node::UnaryOperator(inner) => Some(&inner.meta),
-            Node::ArrayRecord(inner) => Some(&inner.meta),
-            Node::TableRecord(inner) => Some(&inner.meta),
-            Node::UnconditionalWarp(inner) => Some(&inner.meta),
-            Node::ConditionalWarp(inner) => Some(&inner.meta),
-            Node::IteratorWarp(inner) => Some(&inner.meta),
-            Node::NumericLoopWarp(inner) => Some(&inner.meta),
-            Node::EndWarp(inner) => Some(&inner.meta),
-            Node::Block(inner) => Some(&inner.meta),
-            _ => None,
-        }
-    }
-
-    /// The metadata of this node, for mutation.
-    pub fn meta_mut(&mut self) -> Option<&mut Meta> {
-        match self {
-            Node::Assignment(inner) => Some(&mut inner.meta),
-            Node::FunctionCall(inner) => Some(&mut inner.meta),
-            Node::Return(inner) => Some(&mut inner.meta),
-            Node::NoOp(inner) => Some(&mut inner.meta),
-            Node::If(inner) => Some(&mut inner.meta),
-            Node::ElseIf(inner) => Some(&mut inner.meta),
-            Node::While(inner) => Some(&mut inner.meta),
-            Node::RepeatUntil(inner) => Some(&mut inner.meta),
-            Node::NumericFor(inner) => Some(&mut inner.meta),
-            Node::IteratorFor(inner) => Some(&mut inner.meta),
-            Node::FunctionDefinition(inner) => Some(&mut inner.meta),
-            Node::Identifier(inner) => Some(&mut inner.meta),
-            Node::TableElement(inner) => Some(&mut inner.meta),
-            Node::Constant(inner) => Some(&mut inner.meta),
-            Node::TableConstructor(inner) => Some(&mut inner.meta),
-            Node::BinaryOperator(inner) => Some(&mut inner.meta),
-            Node::UnaryOperator(inner) => Some(&mut inner.meta),
-            Node::ArrayRecord(inner) => Some(&mut inner.meta),
-            Node::TableRecord(inner) => Some(&mut inner.meta),
-            Node::UnconditionalWarp(inner) => Some(&mut inner.meta),
-            Node::ConditionalWarp(inner) => Some(&mut inner.meta),
-            Node::IteratorWarp(inner) => Some(&mut inner.meta),
-            Node::NumericLoopWarp(inner) => Some(&mut inner.meta),
-            Node::EndWarp(inner) => Some(&mut inner.meta),
-            Node::Block(inner) => Some(&mut inner.meta),
-            _ => None,
-        }
+    meta_accessor! {
+        Assignment,
+        FunctionCall,
+        Return,
+        NoOp,
+        If,
+        ElseIf,
+        While,
+        RepeatUntil,
+        NumericFor,
+        IteratorFor,
+        FunctionDefinition,
+        Identifier,
+        TableElement,
+        Constant,
+        TableConstructor,
+        BinaryOperator,
+        UnaryOperator,
+        ArrayRecord,
+        TableRecord,
+        UnconditionalWarp,
+        ConditionalWarp,
+        IteratorWarp,
+        NumericLoopWarp,
+        EndWarp,
+        Block,
     }
 
     /// Replaces the metadata of this node.
@@ -398,6 +382,155 @@ impl<'a> ArenaNode<'a> {
     pub fn new_primitive(alloc: &'a Allocator, kind: PrimitiveKind) -> Self {
         let node = Node::Primitive(Primitive { kind });
         Self::new(alloc, node)
+    }
+
+    /// Creates an assignment node.
+    pub fn new_assignment(alloc: &'a Allocator, assignment: Assignment<'a>) -> Self {
+        Self::new(
+            alloc,
+            Node::Assignment(ArenaBox::new_in(assignment, &alloc)),
+        )
+    }
+
+    /// Creates a function call node.
+    pub fn new_call(alloc: &'a Allocator, call: FunctionCall<'a>) -> Self {
+        Self::new(alloc, Node::FunctionCall(ArenaBox::new_in(call, &alloc)))
+    }
+
+    /// Creates a `return` statement node.
+    pub fn new_return(alloc: &'a Allocator, ret: Return<'a>) -> Self {
+        Self::new(alloc, Node::Return(ret))
+    }
+
+    /// Creates a `NoOp` node.
+    pub fn new_noop(alloc: &'a Allocator, noop: NoOp) -> Self {
+        Self::new(alloc, Node::NoOp(noop))
+    }
+
+    /// Creates an `if` statement node.
+    pub fn new_if(alloc: &'a Allocator, if_stmt: If<'a>) -> Self {
+        Self::new(alloc, Node::If(ArenaBox::new_in(if_stmt, &alloc)))
+    }
+
+    /// Creates an `elseif` branch node.
+    pub fn new_elseif(alloc: &'a Allocator, elseif: ElseIf<'a>) -> Self {
+        Self::new(alloc, Node::ElseIf(ArenaBox::new_in(elseif, &alloc)))
+    }
+
+    /// Creates a `while` loop node.
+    pub fn new_while(alloc: &'a Allocator, while_loop: While<'a>) -> Self {
+        Self::new(alloc, Node::While(ArenaBox::new_in(while_loop, &alloc)))
+    }
+
+    /// Creates a `repeat ... until` loop node.
+    pub fn new_repeat_until(alloc: &'a Allocator, repeat: RepeatUntil<'a>) -> Self {
+        Self::new(alloc, Node::RepeatUntil(ArenaBox::new_in(repeat, &alloc)))
+    }
+
+    /// Creates a numeric `for` loop node.
+    pub fn new_numeric_for(alloc: &'a Allocator, numeric_for: NumericFor<'a>) -> Self {
+        Self::new(
+            alloc,
+            Node::NumericFor(ArenaBox::new_in(numeric_for, &alloc)),
+        )
+    }
+
+    /// Creates a generic `for ... in` loop node.
+    pub fn new_iterator_for(alloc: &'a Allocator, iterator_for: IteratorFor<'a>) -> Self {
+        Self::new(
+            alloc,
+            Node::IteratorFor(ArenaBox::new_in(iterator_for, &alloc)),
+        )
+    }
+
+    /// Creates a function definition node.
+    pub fn new_function_definition(alloc: &'a Allocator, def: FunctionDefinition<'a>) -> Self {
+        Self::new(
+            alloc,
+            Node::FunctionDefinition(ArenaBox::new_in(def, &alloc)),
+        )
+    }
+
+    /// Creates an identifier node.
+    pub fn new_identifier(alloc: &'a Allocator, identifier: Identifier<'a>) -> Self {
+        Self::new(
+            alloc,
+            Node::Identifier(ArenaBox::new_in(identifier, &alloc)),
+        )
+    }
+
+    /// Creates a table indexing expression node.
+    pub fn new_table_element(alloc: &'a Allocator, element: TableElement<'a>) -> Self {
+        Self::new(alloc, Node::TableElement(ArenaBox::new_in(element, &alloc)))
+    }
+
+    /// Creates a literal constant node.
+    pub fn new_constant(alloc: &'a Allocator, constant: Constant<'a>) -> Self {
+        Self::new(alloc, Node::Constant(ArenaBox::new_in(constant, &alloc)))
+    }
+
+    /// Creates a table constructor node.
+    pub fn new_table_constructor(alloc: &'a Allocator, ctor: TableConstructor<'a>) -> Self {
+        Self::new(
+            alloc,
+            Node::TableConstructor(ArenaBox::new_in(ctor, &alloc)),
+        )
+    }
+
+    /// Creates a binary operator node.
+    pub fn new_binary(alloc: &'a Allocator, binary: BinaryOperator<'a>) -> Self {
+        Self::new(
+            alloc,
+            Node::BinaryOperator(ArenaBox::new_in(binary, &alloc)),
+        )
+    }
+
+    /// Creates a unary operator node.
+    pub fn new_unary(alloc: &'a Allocator, unary: UnaryOperator<'a>) -> Self {
+        Self::new(alloc, Node::UnaryOperator(unary))
+    }
+
+    /// Creates a table array entry node.
+    pub fn new_array_record(alloc: &'a Allocator, record: ArrayRecord<'a>) -> Self {
+        Self::new(alloc, Node::ArrayRecord(record))
+    }
+
+    /// Creates a table hash entry node.
+    pub fn new_table_record(alloc: &'a Allocator, record: TableRecord<'a>) -> Self {
+        Self::new(alloc, Node::TableRecord(ArenaBox::new_in(record, &alloc)))
+    }
+
+    /// Creates a basic block node.
+    pub fn new_block(alloc: &'a Allocator, block: Block<'a>) -> Self {
+        Self::new(alloc, Node::Block(ArenaBox::new_in(block, &alloc)))
+    }
+
+    /// Creates an unconditional warp node.
+    pub fn new_unconditional_warp(alloc: &'a Allocator, warp: UnconditionalWarp<'a>) -> Self {
+        Self::new(
+            alloc,
+            Node::UnconditionalWarp(ArenaBox::new_in(warp, &alloc)),
+        )
+    }
+
+    /// Creates a conditional branch warp node.
+    pub fn new_conditional_warp(alloc: &'a Allocator, warp: ConditionalWarp<'a>) -> Self {
+        Self::new(alloc, Node::ConditionalWarp(ArenaBox::new_in(warp, &alloc)))
+    }
+
+    /// Creates an iterator loop warp node.
+    pub fn new_iterator_warp(alloc: &'a Allocator, warp: IteratorWarp<'a>) -> Self {
+        Self::new(alloc, Node::IteratorWarp(ArenaBox::new_in(warp, &alloc)))
+    }
+
+    /// Creates a numeric loop warp node.
+    pub fn new_numeric_loop_warp(alloc: &'a Allocator, warp: NumericLoopWarp<'a>) -> Self {
+        Self::new(alloc, Node::NumericLoopWarp(ArenaBox::new_in(warp, &alloc)))
+    }
+
+    /// Creates an end warp node.
+    pub fn new_end_warp(alloc: &'a Allocator, warp: EndWarp<'a>) -> Self {
+        Self::new(alloc, Node::EndWarp(warp))
     }
 }
 
@@ -893,7 +1026,6 @@ pub struct EndWarp<'a> {
 pub struct UnconditionalWarp<'a> {
     pub kind: UnconditionalWarpKind,
     pub target: Option<ArenaNode<'a>>,
-    pub is_uclo: bool,
     /// First register the `UCLO` closes, if this warp is one.
     ///
     /// LuaJIT closes every upvalue at or above this register before jumping,
@@ -901,6 +1033,14 @@ pub struct UnconditionalWarp<'a> {
     /// builder fills this in; the later passes never rewrite it.
     pub uclo_base: Option<u32>,
     pub meta: Meta,
+}
+
+impl UnconditionalWarp<'_> {
+    /// Whether this warp is a jumping `UCLO` instruction (as opposed to a
+    /// non-branching `UCLO` fallthrough, which also records `uclo_base`).
+    pub fn is_uclo_jump(&self) -> bool {
+        self.kind == UnconditionalWarpKind::Jump && self.uclo_base.is_some()
+    }
 }
 
 /// A conditional branch.
@@ -1081,5 +1221,13 @@ mod tests {
         // payload are still distinct keys.
         let nil_again = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
         assert_ne!(node, nil_again);
+    }
+
+    #[test]
+    fn inlining_small_payloads_does_not_bloat_node_size() {
+        assert!(
+            std::mem::size_of::<Node<'_>>()
+                <= std::mem::size_of::<ArenaVec<'_, ArenaNode<'_>>>() + 8
+        );
     }
 }

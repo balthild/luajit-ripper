@@ -282,13 +282,10 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
             },
             &alloc,
         )),
-        Node::Return(inner) => Node::Return(ArenaBox::new_in(
-            Return {
-                returns: inner.returns,
-                meta: inner.meta,
-            },
-            &alloc,
-        )),
+        Node::Return(inner) => Node::Return(Return {
+            returns: inner.returns,
+            meta: inner.meta,
+        }),
         Node::If(inner) => Node::If(ArenaBox::new_in(
             If {
                 expression: inner.expression,
@@ -399,21 +396,15 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
             },
             &alloc,
         )),
-        Node::UnaryOperator(inner) => Node::UnaryOperator(ArenaBox::new_in(
-            UnaryOperator {
-                kind: inner.kind,
-                operand: inner.operand,
-                meta: inner.meta,
-            },
-            &alloc,
-        )),
-        Node::ArrayRecord(inner) => Node::ArrayRecord(ArenaBox::new_in(
-            ArrayRecord {
-                value: inner.value,
-                meta: inner.meta,
-            },
-            &alloc,
-        )),
+        Node::UnaryOperator(inner) => Node::UnaryOperator(UnaryOperator {
+            kind: inner.kind,
+            operand: inner.operand,
+            meta: inner.meta,
+        }),
+        Node::ArrayRecord(inner) => Node::ArrayRecord(ArrayRecord {
+            value: inner.value,
+            meta: inner.meta,
+        }),
         Node::TableRecord(inner) => Node::TableRecord(ArenaBox::new_in(
             TableRecord {
                 key: inner.key,
@@ -441,7 +432,6 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
             UnconditionalWarp {
                 kind: inner.kind,
                 target: inner.target,
-                is_uclo: inner.is_uclo,
                 uclo_base: inner.uclo_base,
                 meta: inner.meta,
             },
@@ -477,20 +467,14 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
             },
             &alloc,
         )),
-        Node::NoOp(inner) => Node::NoOp(ArenaBox::new_in(
-            NoOp {
-                is_placeholder: inner.is_placeholder,
-                meta: inner.meta,
-            },
-            &alloc,
-        )),
-        Node::EndWarp(inner) => Node::EndWarp(ArenaBox::new_in(
-            EndWarp {
-                target: inner.target,
-                meta: inner.meta,
-            },
-            &alloc,
-        )),
+        Node::NoOp(inner) => Node::NoOp(NoOp {
+            is_placeholder: inner.is_placeholder,
+            meta: inner.meta,
+        }),
+        Node::EndWarp(inner) => Node::EndWarp(EndWarp {
+            target: inner.target,
+            meta: inner.meta,
+        }),
         Node::Break => Node::Break,
         Node::Vararg => Node::Vararg,
         Node::MulTres => Node::MulTres,
@@ -702,18 +686,14 @@ impl<'a> Node<'a> {
     /// The warp left behind is a fallthrough, not a jump: this is the
     /// unwarper's way of stitching two blocks together.
     pub fn block_set_flow_to(&mut self, alloc: &'a Allocator, target: ArenaNode<'a>) {
-        let warp = ArenaNode::new(
+        let warp = ArenaNode::new_unconditional_warp(
             alloc,
-            Node::UnconditionalWarp(ArenaBox::new_in(
-                UnconditionalWarp {
-                    kind: UnconditionalWarpKind::Flow,
-                    target: Some(target),
-                    is_uclo: false,
-                    uclo_base: None,
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            UnconditionalWarp {
+                kind: UnconditionalWarpKind::Flow,
+                target: Some(target),
+                uclo_base: None,
+                meta: Meta::default(),
+            },
         );
         self.block_set_warp(warp);
     }
@@ -730,15 +710,12 @@ impl<'a> Node<'a> {
             self.block_warp().and_then(|warp| warp.warp_target_or_end())
         };
 
-        let end = ArenaNode::new(
+        let end = ArenaNode::new_end_warp(
             alloc,
-            Node::EndWarp(ArenaBox::new_in(
-                EndWarp {
-                    target,
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            EndWarp {
+                target,
+                meta: Meta::default(),
+            },
         );
         self.block_set_warp(end);
     }

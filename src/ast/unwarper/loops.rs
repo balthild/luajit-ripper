@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
+use oxc_allocator::{Allocator, ArenaVec};
 
 use super::super::ext::*;
 use super::super::nodes::*;
@@ -455,23 +455,20 @@ fn loop_build_block<'a>(
     let (first_address, _) = first.block_range().unwrap_or((0, 0));
     let (_, last_address) = last.block_range().unwrap_or((0, 0));
 
-    let block = ArenaNode::new(
+    let block = ArenaNode::new_block(
         alloc,
-        Node::Block(ArenaBox::new_in(
-            Block {
-                index,
-                first_address,
-                last_address,
-                last_body_address: 0,
-                warpins_count: 0,
-                is_loop: false,
-                uclo_closes: ArenaVec::new_in(&alloc),
-                contents: ArenaVec::from_iter_in([loop_node], &alloc),
-                warp: None,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        Block {
+            index,
+            first_address,
+            last_address,
+            last_body_address: 0,
+            warpins_count: 0,
+            is_loop: false,
+            uclo_closes: ArenaVec::new_in(&alloc),
+            contents: ArenaVec::from_iter_in([loop_node], &alloc),
+            warp: None,
+            meta: Meta::default(),
+        },
     );
     block.borrow_mut().block_set_flow_to(alloc, end);
 
@@ -731,17 +728,14 @@ fn unwarp_loop<'a>(
             _ => unreachable!("checked above"),
         };
 
-        let node_loop = ArenaNode::new(
+        let node_loop = ArenaNode::new_iterator_for(
             alloc,
-            Node::IteratorFor(ArenaBox::new_in(
-                IteratorFor {
-                    identifiers,
-                    expressions: controls,
-                    statements: ArenaNode::new_statements(alloc, body.iter().copied()),
-                    meta: Meta::new(first_address, 0),
-                },
-                &alloc,
-            )),
+            IteratorFor {
+                identifiers,
+                expressions: controls,
+                statements: ArenaNode::new_statements(alloc, body.iter().copied()),
+                meta: Meta::new(first_address, 0),
+            },
         );
 
         let first = *body
@@ -770,17 +764,14 @@ fn unwarp_loop<'a>(
             _ => unreachable!("checked above"),
         };
 
-        let node_loop = ArenaNode::new(
+        let node_loop = ArenaNode::new_numeric_for(
             alloc,
-            Node::NumericFor(ArenaBox::new_in(
-                NumericFor {
-                    variable: index,
-                    expressions: controls,
-                    statements: ArenaNode::new_statements(alloc, body.iter().copied()),
-                    meta: Meta::new(first_address, 0),
-                },
-                &alloc,
-            )),
+            NumericFor {
+                variable: index,
+                expressions: controls,
+                statements: ArenaNode::new_statements(alloc, body.iter().copied()),
+                meta: Meta::new(first_address, 0),
+            },
         );
 
         let first = *body
@@ -826,30 +817,24 @@ fn unwarp_loop<'a>(
                 body.pop();
                 let expression = ArenaNode::new_primitive(alloc, PrimitiveKind::False);
                 let inner_statements = ArenaNode::new_statements(alloc, body.iter().copied());
-                ArenaNode::new(
+                ArenaNode::new_repeat_until(
                     alloc,
-                    Node::RepeatUntil(ArenaBox::new_in(
-                        RepeatUntil {
-                            expression,
-                            statements: inner_statements,
-                            meta: Meta::default(),
-                        },
-                        &alloc,
-                    )),
+                    RepeatUntil {
+                        expression,
+                        statements: inner_statements,
+                        meta: Meta::default(),
+                    },
                 )
             } else {
                 let expression = ArenaNode::new_primitive(alloc, PrimitiveKind::True);
                 let inner_statements = ArenaNode::new_statements(alloc, body.iter().copied());
-                ArenaNode::new(
+                ArenaNode::new_while(
                     alloc,
-                    Node::While(ArenaBox::new_in(
-                        While {
-                            expression,
-                            statements: inner_statements,
-                            meta: Meta::default(),
-                        },
-                        &alloc,
-                    )),
+                    While {
+                        expression,
+                        statements: inner_statements,
+                        meta: Meta::default(),
+                    },
                 )
             }
         } else {
@@ -887,16 +872,13 @@ fn unwarp_loop<'a>(
                 compile_expression(alloc, &expression, None, Some(true_block), Some(end))?;
 
             let inner_statements = ArenaNode::new_statements(alloc, body.iter().copied());
-            ArenaNode::new(
+            ArenaNode::new_while(
                 alloc,
-                Node::While(ArenaBox::new_in(
-                    While {
-                        expression: condition,
-                        statements: inner_statements,
-                        meta: Meta::default(),
-                    },
-                    &alloc,
-                )),
+                While {
+                    expression: condition,
+                    statements: inner_statements,
+                    meta: Meta::default(),
+                },
             )
         };
 
@@ -997,23 +979,20 @@ fn unwarp_loop<'a>(
     // its place at the top of the body and the original is emptied.
     let start_range = start.block_range().unwrap_or((0, 0));
     let copy_contents = start.block_contents();
-    let copy = ArenaNode::new(
+    let copy = ArenaNode::new_block(
         alloc,
-        Node::Block(ArenaBox::new_in(
-            Block {
-                index: start.block_index(),
-                first_address: start_range.0,
-                last_address: start_range.1,
-                last_body_address: 0,
-                warpins_count: start.block_warpins(),
-                is_loop: false,
-                uclo_closes: ArenaVec::new_in(&alloc),
-                contents: ArenaVec::from_iter_in(copy_contents, &alloc),
-                warp: None,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        Block {
+            index: start.block_index(),
+            first_address: start_range.0,
+            last_address: start_range.1,
+            last_body_address: 0,
+            warpins_count: start.block_warpins(),
+            is_loop: false,
+            uclo_closes: ArenaVec::new_in(&alloc),
+            contents: ArenaVec::from_iter_in(copy_contents, &alloc),
+            warp: None,
+            meta: Meta::default(),
+        },
     );
     start.borrow_mut().block_set_contents(alloc, Vec::new());
 
@@ -1028,16 +1007,13 @@ fn unwarp_loop<'a>(
 
     let inner_statements = ArenaNode::new_statements(alloc, body.iter().copied());
     Ok(BuiltLoop {
-        node: ArenaNode::new(
+        node: ArenaNode::new_repeat_until(
             alloc,
-            Node::RepeatUntil(ArenaBox::new_in(
-                RepeatUntil {
-                    expression: condition,
-                    statements: inner_statements,
-                    meta: Meta::default(),
-                },
-                &alloc,
-            )),
+            RepeatUntil {
+                expression: condition,
+                statements: inner_statements,
+                meta: Meta::default(),
+            },
         ),
         body,
     })

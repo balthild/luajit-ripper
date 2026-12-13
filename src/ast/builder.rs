@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
+use oxc_allocator::{Allocator, ArenaVec};
 
 use super::ext::*;
 use super::nodes::*;
@@ -106,18 +106,6 @@ pub fn build_function<'a>(
 }
 
 impl<'a> Builder<'a> {
-    // MARK: node construction
-
-    /// Allocates a node in the arena this builder writes to.
-    fn node(&self, value: Node<'a>) -> ArenaNode<'a> {
-        ArenaNode::new(self.alloc, value)
-    }
-
-    /// Allocates a payload struct in the arena this builder writes to.
-    fn payload<T>(&self, value: T) -> ArenaBox<'a, T> {
-        ArenaBox::new_in(value, &self.alloc)
-    }
-
     // MARK: entry points
 
     fn build_function_definition(&mut self, prototype: &Prototype<'a>) -> Result<ArenaNode<'a>> {
@@ -126,7 +114,7 @@ impl<'a> Builder<'a> {
             arguments.push(self.build_slot(0, slot));
         }
         if prototype.flags.is_variadic() {
-            arguments.push(self.node(Node::Vararg));
+            arguments.push(ArenaNode::new(self.alloc, Node::Vararg));
         }
 
         let statements = self.build_function_blocks()?;
@@ -143,7 +131,7 @@ impl<'a> Builder<'a> {
             meta: Meta::default(),
         };
 
-        Ok(self.node(Node::FunctionDefinition(self.payload(definition))))
+        Ok(ArenaNode::new_function_definition(self.alloc, definition))
     }
 
     fn build_function_blocks(&mut self) -> Result<ArenaNode<'a>> {
@@ -319,12 +307,15 @@ impl<'a> Builder<'a> {
 
         let mut previous_last_address = 0u32;
         for (index, last_address) in last_addresses.into_iter().enumerate() {
-            let block = self.node(Node::Block(self.payload(Block::new(
+            let block = ArenaNode::new_block(
                 self.alloc,
-                index as u32,
-                previous_last_address + 1,
-                last_address,
-            ))));
+                Block::new(
+                    self.alloc,
+                    index as u32,
+                    previous_last_address + 1,
+                    last_address,
+                ),
+            );
             self.blocks.push(block);
             self.block_starts.insert(previous_last_address + 1, block);
             previous_last_address = last_address;
@@ -362,10 +353,13 @@ impl<'a> Builder<'a> {
             .copied()
             .ok_or_else(|| self.malformed("function without blocks"))?;
         let (_, last, _) = self.block_addresses(last_block);
-        let end_warp = self.node(Node::EndWarp(self.payload(EndWarp {
-            target: None,
-            meta: Meta::new(last, 0),
-        })));
+        let end_warp = ArenaNode::new_end_warp(
+            self.alloc,
+            EndWarp {
+                target: None,
+                meta: Meta::new(last, 0),
+            },
+        );
         if let Node::Block(inner) = &mut *last_block.borrow_mut() {
             inner.last_body_address = last;
             inner.warp = Some(end_warp);
@@ -450,19 +444,24 @@ impl<'a> Builder<'a> {
         let true_target = if destination == last_addr + 1
             && !matches!(condition.op, Opcode::ISTC | Opcode::ISFC)
         {
-            let block = self.node(Node::Block(self.payload(Block::new(
+            let block = ArenaNode::new_block(
                 self.alloc,
-                original_true_target.block_index(),
-                last_addr + 1,
-                last_addr + 1,
-            ))));
-            let flow = self.node(Node::UnconditionalWarp(self.payload(UnconditionalWarp {
-                kind: UnconditionalWarpKind::Flow,
-                target: Some(original_true_target),
-                is_uclo: false,
-                uclo_base: None,
-                meta: Meta::new(last_addr, 0),
-            })));
+                Block::new(
+                    self.alloc,
+                    original_true_target.block_index(),
+                    last_addr + 1,
+                    last_addr + 1,
+                ),
+            );
+            let flow = ArenaNode::new_unconditional_warp(
+                self.alloc,
+                UnconditionalWarp {
+                    kind: UnconditionalWarpKind::Flow,
+                    target: Some(original_true_target),
+                    uclo_base: None,
+                    meta: Meta::new(last_addr, 0),
+                },
+            );
             if let Node::Block(inner) = &mut *block.borrow_mut() {
                 inner.warpins_count = 1;
                 // The placeholder holds no instructions of its own: its body
@@ -484,15 +483,16 @@ impl<'a> Builder<'a> {
         };
 
         self.warp_shift = 2;
-        Ok(
-            self.node(Node::ConditionalWarp(self.payload(ConditionalWarp {
+        Ok(ArenaNode::new_conditional_warp(
+            self.alloc,
+            ConditionalWarp {
                 condition: Some(expression),
                 true_target: Some(true_target),
                 false_target: Some(false_target),
                 slot,
                 meta: Meta::default(),
-            }))),
-        )
+            },
+        ))
     }
 
     fn build_unconditional_warp(&mut self, addr: u32, instruction: Ins) -> Result<ArenaNode<'a>> {
@@ -504,17 +504,17 @@ impl<'a> Builder<'a> {
         let target = self.warp_in_block(destination)?;
 
         self.warp_shift = 1;
-        Ok(
-            self.node(Node::UnconditionalWarp(self.payload(UnconditionalWarp {
+        Ok(ArenaNode::new_unconditional_warp(
+            self.alloc,
+            UnconditionalWarp {
                 kind: UnconditionalWarpKind::Jump,
                 target: Some(target),
-                is_uclo,
                 uclo_base: is_uclo.then_some(instruction.a),
                 // A warp is not a statement: giving it an address would move
                 // the points where locals are named.
                 meta: Meta::default(),
-            }))),
-        )
+            },
+        ))
     }
 
     fn build_iterator_warp(&mut self, last_addr: u32) -> Result<ArenaNode<'a>> {
@@ -546,13 +546,16 @@ impl<'a> Builder<'a> {
         let body = self.warp_in_block(destination)?;
 
         self.warp_shift = 2;
-        Ok(self.node(Node::IteratorWarp(self.payload(IteratorWarp {
-            variables: ArenaNode::new_variables(self.alloc, loop_variables),
-            controls,
-            body: Some(body),
-            way_out: Some(way_out),
-            meta: Meta::default(),
-        }))))
+        Ok(ArenaNode::new_iterator_warp(
+            self.alloc,
+            IteratorWarp {
+                variables: ArenaNode::new_variables(self.alloc, loop_variables),
+                controls,
+                body: Some(body),
+                way_out: Some(way_out),
+                meta: Meta::default(),
+            },
+        ))
     }
 
     fn build_numeric_loop_warp(&mut self, addr: u32, instruction: Ins) -> Result<ArenaNode<'a>> {
@@ -572,15 +575,16 @@ impl<'a> Builder<'a> {
         let way_out = self.warp_in_block(addr + 1)?;
 
         self.warp_shift = 1;
-        Ok(
-            self.node(Node::NumericLoopWarp(self.payload(NumericLoopWarp {
+        Ok(ArenaNode::new_numeric_loop_warp(
+            self.alloc,
+            NumericLoopWarp {
                 index,
                 controls,
                 body: Some(body),
                 way_out: Some(way_out),
                 meta: Meta::default(),
-            }))),
-        )
+            },
+        ))
     }
 
     fn build_flow_warp(&mut self, addr: u32, instruction: Ins) -> Result<ArenaNode<'a>> {
@@ -591,20 +595,19 @@ impl<'a> Builder<'a> {
             0
         };
         // A non-branching `UCLO` still closes registers, so its base is kept
-        // even though it is not a UCLO return. `is_uclo` stays false: that
-        // flag is only for the return rewriting in `note_uclo_return`.
+        // even though it is not a UCLO return.
         let uclo_base = (instruction.op == Opcode::UCLO).then_some(instruction.a);
-        Ok(
-            self.node(Node::UnconditionalWarp(self.payload(UnconditionalWarp {
+        Ok(ArenaNode::new_unconditional_warp(
+            self.alloc,
+            UnconditionalWarp {
                 kind: UnconditionalWarpKind::Flow,
                 target: Some(target),
-                is_uclo: false,
                 uclo_base,
                 // A warp is not a statement: giving it an address would move
                 // the points where locals are named.
                 meta: Meta::default(),
-            }))),
-        )
+            },
+        ))
     }
 
     fn warp_in_block(&mut self, addr: u32) -> Result<ArenaNode<'a>> {
@@ -623,10 +626,13 @@ impl<'a> Builder<'a> {
     }
 
     fn create_no_op(&self, addr: u32, block: ArenaNode<'a>) {
-        let statement = self.node(Node::NoOp(self.payload(NoOp {
-            is_placeholder: true,
-            meta: Meta::new(addr, self.line_of(addr)),
-        })));
+        let statement = ArenaNode::new_noop(
+            self.alloc,
+            NoOp {
+                is_placeholder: true,
+                meta: Meta::new(addr, self.line_of(addr)),
+            },
+        );
         if let Node::Block(inner) = &mut *block.borrow_mut() {
             inner.contents.push(statement);
         }
@@ -690,11 +696,14 @@ impl<'a> Builder<'a> {
         } else if op == Opcode::FNEW {
             self.build_child(instruction.cd)?
         } else if op == Opcode::TNEW {
-            self.node(Node::TableConstructor(self.payload(TableConstructor {
-                array: ArenaNode::new_records(self.alloc, Vec::new()),
-                records: ArenaNode::new_records(self.alloc, Vec::new()),
-                meta: Meta::default(),
-            })))
+            ArenaNode::new_table_constructor(
+                self.alloc,
+                TableConstructor {
+                    array: ArenaNode::new_records(self.alloc, Vec::new()),
+                    records: ArenaNode::new_records(self.alloc, Vec::new()),
+                    meta: Meta::default(),
+                },
+            )
         } else if op == Opcode::TDUP {
             self.build_table_copy(instruction.cd)?
         } else if op == Opcode::GGET {
@@ -722,7 +731,7 @@ impl<'a> Builder<'a> {
         };
 
         Ok((
-            self.node(Node::Assignment(self.payload(assignment))),
+            ArenaNode::new_assignment(self.alloc, assignment),
             vec![expression],
         ))
     }
@@ -736,7 +745,7 @@ impl<'a> Builder<'a> {
         let primitive = ArenaNode::new_primitive(self.alloc, PrimitiveKind::Nil);
         assignment.expressions = ArenaNode::new_expressions(self.alloc, vec![primitive]);
         Ok((
-            self.node(Node::Assignment(self.payload(assignment))),
+            ArenaNode::new_assignment(self.alloc, assignment),
             vec![primitive],
         ))
     }
@@ -755,7 +764,7 @@ impl<'a> Builder<'a> {
             meta: Meta::default(),
         };
         Ok((
-            self.node(Node::Assignment(self.payload(assignment))),
+            ArenaNode::new_assignment(self.alloc, assignment),
             vec![expression],
         ))
     }
@@ -774,7 +783,7 @@ impl<'a> Builder<'a> {
             meta: Meta::default(),
         };
         Ok((
-            self.node(Node::Assignment(self.payload(assignment))),
+            ArenaNode::new_assignment(self.alloc, assignment),
             vec![expression],
         ))
     }
@@ -786,12 +795,15 @@ impl<'a> Builder<'a> {
     ) -> Result<(ArenaNode<'a>, Vec<ArenaNode<'a>>)> {
         let base = instruction.a;
         let table = self.build_slot(addr, base.wrapping_sub(1));
-        let destination = self.node(Node::TableElement(self.payload(TableElement {
-            table,
-            key: self.node(Node::MulTres),
-            meta: Meta::default(),
-        })));
-        let multres = self.node(Node::MulTres);
+        let destination = ArenaNode::new_table_element(
+            self.alloc,
+            TableElement {
+                table,
+                key: ArenaNode::new(self.alloc, Node::MulTres),
+                meta: Meta::default(),
+            },
+        );
+        let multres = ArenaNode::new(self.alloc, Node::MulTres);
         let assignment = Assignment {
             expressions: ArenaNode::new_expressions(self.alloc, vec![multres]),
             destinations: ArenaNode::new_variables(self.alloc, vec![destination]),
@@ -799,7 +811,7 @@ impl<'a> Builder<'a> {
             meta: Meta::default(),
         };
         Ok((
-            self.node(Node::Assignment(self.payload(assignment))),
+            ArenaNode::new_assignment(self.alloc, assignment),
             vec![multres],
         ))
     }
@@ -811,26 +823,31 @@ impl<'a> Builder<'a> {
     ) -> Result<Option<(ArenaNode<'a>, Vec<ArenaNode<'a>>)>> {
         let function = self.build_slot(addr, instruction.a);
         let arguments = self.build_call_arguments(addr, &instruction);
-        let call = self.node(Node::FunctionCall(self.payload(FunctionCall {
-            function,
-            arguments,
-            is_method: false,
-            meta: Meta::default(),
-        })));
+        let call = ArenaNode::new_call(
+            self.alloc,
+            FunctionCall {
+                function,
+                arguments,
+                is_method: false,
+                meta: Meta::default(),
+            },
+        );
 
         let mut marked = vec![call];
 
         let statement = if instruction.op <= Opcode::CALL {
             if instruction.b == 0 {
-                let destinations =
-                    ArenaNode::new_variables(self.alloc, vec![self.node(Node::MulTres)]);
+                let destinations = ArenaNode::new_variables(
+                    self.alloc,
+                    vec![ArenaNode::new(self.alloc, Node::MulTres)],
+                );
                 let assignment = Assignment {
                     expressions: ArenaNode::new_expressions(self.alloc, vec![call]),
                     destinations,
                     kind: AssignmentKind::Normal,
                     meta: Meta::default(),
                 };
-                self.node(Node::Assignment(self.payload(assignment)))
+                ArenaNode::new_assignment(self.alloc, assignment)
             } else if instruction.b == 1 {
                 call
             } else {
@@ -838,14 +855,17 @@ impl<'a> Builder<'a> {
                 let to_slot = instruction.a + instruction.b - 2;
                 let mut assignment = self.build_range_assignment(addr, from_slot, to_slot);
                 assignment.expressions = ArenaNode::new_expressions(self.alloc, vec![call]);
-                self.node(Node::Assignment(self.payload(assignment)))
+                ArenaNode::new_assignment(self.alloc, assignment)
             }
         } else {
             let returns = ArenaNode::new_expressions(self.alloc, vec![call]);
-            let return_node = self.node(Node::Return(self.payload(Return {
-                returns,
-                meta: Meta::default(),
-            })));
+            let return_node = ArenaNode::new_return(
+                self.alloc,
+                Return {
+                    returns,
+                    meta: Meta::default(),
+                },
+            );
             marked.push(return_node);
             return_node
         };
@@ -876,7 +896,7 @@ impl<'a> Builder<'a> {
             slot += 1;
         }
         if is_variadic {
-            arguments.push(self.node(Node::MulTres));
+            arguments.push(ArenaNode::new(self.alloc, Node::MulTres));
         }
 
         ArenaNode::new_expressions(self.alloc, arguments)
@@ -889,10 +909,13 @@ impl<'a> Builder<'a> {
     ) -> Result<(ArenaNode<'a>, Vec<ArenaNode<'a>>)> {
         let base = instruction.a;
         let last_slot = i64::from(base) + i64::from(instruction.b) - 2;
-        let vararg = self.node(Node::Vararg);
+        let vararg = ArenaNode::new(self.alloc, Node::Vararg);
 
         let assignment = if last_slot < i64::from(base) {
-            let destinations = ArenaNode::new_variables(self.alloc, vec![self.node(Node::MulTres)]);
+            let destinations = ArenaNode::new_variables(
+                self.alloc,
+                vec![ArenaNode::new(self.alloc, Node::MulTres)],
+            );
             Assignment {
                 expressions: ArenaNode::new_expressions(self.alloc, vec![vararg]),
                 destinations,
@@ -906,7 +929,7 @@ impl<'a> Builder<'a> {
         };
 
         Ok((
-            self.node(Node::Assignment(self.payload(assignment))),
+            ArenaNode::new_assignment(self.alloc, assignment),
             vec![vararg],
         ))
     }
@@ -929,14 +952,17 @@ impl<'a> Builder<'a> {
             slot += 1;
         }
         if instruction.op == Opcode::RETM {
-            returns.push(self.node(Node::MulTres));
+            returns.push(ArenaNode::new(self.alloc, Node::MulTres));
         }
 
         let returns_node = ArenaNode::new_expressions(self.alloc, returns.iter().copied());
-        let return_node = self.node(Node::Return(self.payload(Return {
-            returns: returns_node,
-            meta: Meta::default(),
-        })));
+        let return_node = ArenaNode::new_return(
+            self.alloc,
+            Return {
+                returns: returns_node,
+                meta: Meta::default(),
+            },
+        );
 
         let mut marked = vec![return_node];
         marked.extend(returns);
@@ -986,23 +1012,29 @@ impl<'a> Builder<'a> {
             )
         };
 
-        Ok(self.node(Node::BinaryOperator(self.payload(BinaryOperator {
-            kind,
-            left,
-            right,
-            meta: Meta::default(),
-        }))))
+        Ok(ArenaNode::new_binary(
+            self.alloc,
+            BinaryOperator {
+                kind,
+                left,
+                right,
+                meta: Meta::default(),
+            },
+        ))
     }
 
     fn build_bitop_expression(&mut self, addr: u32, instruction: &Ins) -> Result<ArenaNode<'a>> {
         let kind = match instruction.op {
             Opcode::BNOT => {
                 let operand = self.build_slot(addr, instruction.cd);
-                return Ok(self.node(Node::UnaryOperator(self.payload(UnaryOperator {
-                    kind: UnaryOperatorKind::BitNot,
-                    operand,
-                    meta: Meta::default(),
-                }))));
+                return Ok(ArenaNode::new_unary(
+                    self.alloc,
+                    UnaryOperator {
+                        kind: UnaryOperatorKind::BitNot,
+                        operand,
+                        meta: Meta::default(),
+                    },
+                ));
             }
             Opcode::BAND => BinaryOperatorKind::BitAnd,
             Opcode::BOR => BinaryOperatorKind::BitOr,
@@ -1015,12 +1047,15 @@ impl<'a> Builder<'a> {
 
         let left = self.build_slot(addr, instruction.b);
         let right = self.build_slot(addr, instruction.cd);
-        Ok(self.node(Node::BinaryOperator(self.payload(BinaryOperator {
-            kind,
-            left,
-            right,
-            meta: Meta::default(),
-        }))))
+        Ok(ArenaNode::new_binary(
+            self.alloc,
+            BinaryOperator {
+                kind,
+                left,
+                right,
+                meta: Meta::default(),
+            },
+        ))
     }
 
     fn build_concat_expression(&mut self, addr: u32, instruction: &Ins) -> Result<ArenaNode<'a>> {
@@ -1034,7 +1069,7 @@ impl<'a> Builder<'a> {
         slot += 2;
 
         while slot <= instruction.cd {
-            let left = self.node(Node::BinaryOperator(self.payload(operator)));
+            let left = ArenaNode::new_binary(self.alloc, operator);
             let right = self.build_slot(addr, slot);
             operator = BinaryOperator {
                 kind: BinaryOperatorKind::Concat,
@@ -1045,7 +1080,7 @@ impl<'a> Builder<'a> {
             slot += 1;
         }
 
-        Ok(self.node(Node::BinaryOperator(self.payload(operator))))
+        Ok(ArenaNode::new_binary(self.alloc, operator))
     }
 
     fn build_const_expression(&mut self, instruction: &Ins) -> Result<ArenaNode<'a>> {
@@ -1067,11 +1102,14 @@ impl<'a> Builder<'a> {
         } else {
             self.build_const_expression(instruction)?
         };
-        Ok(self.node(Node::TableElement(self.payload(TableElement {
-            table,
-            key,
-            meta: Meta::default(),
-        }))))
+        Ok(ArenaNode::new_table_element(
+            self.alloc,
+            TableElement {
+                table,
+                key,
+                meta: Meta::default(),
+            },
+        ))
     }
 
     fn build_comparison_expression(
@@ -1103,12 +1141,15 @@ impl<'a> Builder<'a> {
             _ => return Err(self.malformed("not a comparison instruction")),
         };
 
-        Ok(self.node(Node::BinaryOperator(self.payload(BinaryOperator {
-            kind,
-            left,
-            right,
-            meta: Meta::default(),
-        }))))
+        Ok(ArenaNode::new_binary(
+            self.alloc,
+            BinaryOperator {
+                kind,
+                left,
+                right,
+                meta: Meta::default(),
+            },
+        ))
     }
 
     fn build_unary_expression(&mut self, addr: u32, instruction: &Ins) -> Result<ArenaNode<'a>> {
@@ -1128,11 +1169,14 @@ impl<'a> Builder<'a> {
             _ => return Err(self.malformed("not a unary instruction")),
         };
 
-        Ok(self.node(Node::UnaryOperator(self.payload(UnaryOperator {
-            kind,
-            operand: variable,
-            meta: Meta::default(),
-        }))))
+        Ok(ArenaNode::new_unary(
+            self.alloc,
+            UnaryOperator {
+                kind,
+                operand: variable,
+                meta: Meta::default(),
+            },
+        ))
     }
 
     fn build_child(&mut self, index: u32) -> Result<ArenaNode<'a>> {
@@ -1152,28 +1196,35 @@ impl<'a> Builder<'a> {
         let mut array = Vec::new();
         for value in &table.array {
             let value = self.build_table_record_item(value);
-            array.push(self.node(Node::ArrayRecord(self.payload(ArrayRecord {
-                value,
-                meta: Meta::default(),
-            }))));
+            array.push(ArenaNode::new_array_record(
+                self.alloc,
+                ArrayRecord {
+                    value,
+                    meta: Meta::default(),
+                },
+            ));
         }
 
         let mut hash = Vec::new();
         for (key, value) in &table.hash {
-            hash.push(self.node(Node::TableRecord(self.payload(TableRecord {
-                key: self.build_table_record_item(key),
-                value: self.build_table_record_item(value),
-                meta: Meta::default(),
-            }))));
+            hash.push(ArenaNode::new_table_record(
+                self.alloc,
+                TableRecord {
+                    key: self.build_table_record_item(key),
+                    value: self.build_table_record_item(value),
+                    meta: Meta::default(),
+                },
+            ));
         }
 
-        Ok(
-            self.node(Node::TableConstructor(self.payload(TableConstructor {
+        Ok(ArenaNode::new_table_constructor(
+            self.alloc,
+            TableConstructor {
                 array: ArenaNode::new_records(self.alloc, array),
                 records: ArenaNode::new_records(self.alloc, hash),
                 meta: Meta::default(),
-            }))),
-        )
+            },
+        ))
     }
 
     fn build_table_record_item(&self, value: &ConstKey<'a>) -> ArenaNode<'a> {
@@ -1183,27 +1234,36 @@ impl<'a> Builder<'a> {
             }
             ConstKey::False => ArenaNode::new_primitive(self.alloc, PrimitiveKind::False),
             ConstKey::True => ArenaNode::new_primitive(self.alloc, PrimitiveKind::True),
-            ConstKey::Int(number) => self.node(Node::Constant(self.payload(Constant {
-                value: ConstantValue::Integer(*number),
-                meta: Meta::default(),
-            }))),
-            ConstKey::Float(number) => self.node(Node::Constant(self.payload(Constant {
-                value: ConstantValue::Float(*number),
-                meta: Meta::default(),
-            }))),
+            ConstKey::Int(number) => ArenaNode::new_constant(
+                self.alloc,
+                Constant {
+                    value: ConstantValue::Integer(*number),
+                    meta: Meta::default(),
+                },
+            ),
+            ConstKey::Float(number) => ArenaNode::new_constant(
+                self.alloc,
+                Constant {
+                    value: ConstantValue::Float(*number),
+                    meta: Meta::default(),
+                },
+            ),
             // A template table borrows its strings from the prototype instead
             // of copying them into the arena.
-            ConstKey::Str(bytes) => self.node(Node::Constant(self.payload(Constant {
-                value: ConstantValue::String(bytes),
-                meta: Meta::default(),
-            }))),
+            ConstKey::Str(bytes) => ArenaNode::new_constant(
+                self.alloc,
+                Constant {
+                    value: ConstantValue::String(bytes),
+                    meta: Meta::default(),
+                },
+            ),
         }
     }
 
     fn build_slot(&self, addr: u32, slot: u32) -> ArenaNode<'a> {
         let identifier =
             Identifier::new(self.alloc, IdentifierKind::Slot, slot, Meta::new(addr, 0));
-        self.node(Node::Identifier(self.payload(identifier)))
+        ArenaNode::new_identifier(self.alloc, identifier)
     }
 
     fn build_upvalue(&self, addr: u32, slot: u32) -> ArenaNode<'a> {
@@ -1215,34 +1275,43 @@ impl<'a> Builder<'a> {
             Meta::new(addr, 0),
         );
         identifier.name = name;
-        self.node(Node::Identifier(self.payload(identifier)))
+        ArenaNode::new_identifier(self.alloc, identifier)
     }
 
     fn build_global_variable(&self, index: u32) -> ArenaNode<'a> {
         let mut identifier =
             Identifier::new(self.alloc, IdentifierKind::Builtin, 0, Meta::default());
         identifier.name = Some("_env");
-        let table = self.node(Node::Identifier(self.payload(identifier)));
-        let empty = self.node(Node::Constant(self.payload(Constant {
-            value: ConstantValue::String(&[]),
-            meta: Meta::default(),
-        })));
+        let table = ArenaNode::new_identifier(self.alloc, identifier);
+        let empty = ArenaNode::new_constant(
+            self.alloc,
+            Constant {
+                value: ConstantValue::String(&[]),
+                meta: Meta::default(),
+            },
+        );
         let key = self.build_string_constant(index).unwrap_or(empty);
-        self.node(Node::TableElement(self.payload(TableElement {
-            table,
-            key,
-            meta: Meta::default(),
-        })))
+        ArenaNode::new_table_element(
+            self.alloc,
+            TableElement {
+                table,
+                key,
+                meta: Meta::default(),
+            },
+        )
     }
 
     fn build_string_constant(&self, index: u32) -> Result<ArenaNode<'a>> {
         match self.kgc(index)? {
             // The string is borrowed from the prototype's constants rather than
             // copied into the arena.
-            Const::Str(bytes) => Ok(self.node(Node::Constant(self.payload(Constant {
-                value: ConstantValue::String(bytes),
-                meta: Meta::default(),
-            })))),
+            Const::Str(bytes) => Ok(ArenaNode::new_constant(
+                self.alloc,
+                Constant {
+                    value: ConstantValue::String(bytes),
+                    meta: Meta::default(),
+                },
+            )),
             _ => Err(self.malformed("expected a string constant")),
         }
     }
@@ -1255,10 +1324,13 @@ impl<'a> Builder<'a> {
             _ => return Err(self.malformed("expected a cdata constant")),
         };
         let bytes = self.alloc.alloc_slice_copy(value.as_bytes());
-        Ok(self.node(Node::Constant(self.payload(Constant {
-            value: ConstantValue::CData(bytes),
-            meta: Meta::default(),
-        }))))
+        Ok(ArenaNode::new_constant(
+            self.alloc,
+            Constant {
+                value: ConstantValue::CData(bytes),
+                meta: Meta::default(),
+            },
+        ))
     }
 
     fn build_numeric_constant(&self, index: u32) -> Result<ArenaNode<'a>> {
@@ -1266,17 +1338,23 @@ impl<'a> Builder<'a> {
             NumConst::Int(number) => ConstantValue::Integer(number),
             NumConst::Float(number) => ConstantValue::Float(number),
         };
-        Ok(self.node(Node::Constant(self.payload(Constant {
-            value,
-            meta: Meta::default(),
-        }))))
+        Ok(ArenaNode::new_constant(
+            self.alloc,
+            Constant {
+                value,
+                meta: Meta::default(),
+            },
+        ))
     }
 
     fn build_literal(&self, value: i64) -> ArenaNode<'a> {
-        self.node(Node::Constant(self.payload(Constant {
-            value: ConstantValue::Integer(value as i32),
-            meta: Meta::default(),
-        })))
+        ArenaNode::new_constant(
+            self.alloc,
+            Constant {
+                value: ConstantValue::Integer(value as i32),
+                meta: Meta::default(),
+            },
+        )
     }
 
     fn build_primitive(&self, value: u64) -> ArenaNode<'a> {

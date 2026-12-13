@@ -16,7 +16,7 @@ use std::cell::Cell;
 pub use expressions::unwarp_expressions;
 pub use ifs::unwarp_ifs;
 pub use loops::{fix_loops, unwarp_loops};
-use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
+use oxc_allocator::{Allocator, ArenaVec};
 
 use super::ext::*;
 use super::nodes::*;
@@ -441,23 +441,20 @@ fn create_next_block<'a>(alloc: &'a Allocator, original: ArenaNode<'a>) -> Arena
         _ => (0, 0, 0),
     };
 
-    ArenaNode::new(
+    ArenaNode::new_block(
         alloc,
-        Node::Block(ArenaBox::new_in(
-            Block {
-                index: index + 1,
-                first_address: last_address + 1,
-                last_address: last_address + 1,
-                last_body_address: last_address + 1,
-                warpins_count,
-                is_loop: false,
-                uclo_closes: ArenaVec::new_in(&alloc),
-                contents: ArenaVec::from_iter_in([], &alloc),
-                warp: None,
-                meta: Meta::default(),
-            },
-            &alloc,
-        )),
+        Block {
+            index: index + 1,
+            first_address: last_address + 1,
+            last_address: last_address + 1,
+            last_body_address: last_address + 1,
+            warpins_count,
+            is_loop: false,
+            uclo_closes: ArenaVec::new_in(&alloc),
+            contents: ArenaVec::from_iter_in([], &alloc),
+            warp: None,
+            meta: Meta::default(),
+        },
     )
 }
 

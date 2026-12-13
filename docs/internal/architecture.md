@@ -45,9 +45,10 @@ lua::writer::write_function -- Emits Lua source text
 ## Node Model (`src/ast/nodes.rs`, `src/ast/accessors.rs`)
 
 - All AST nodes are arena-allocated (`oxc_allocator::Allocator`).
-- Constructors live as associated functions on `ArenaNode`: `ArenaNode::new`,
-  `ArenaNode::new_statements`, `new_expressions`, `new_variables`, `new_identifiers`, `new_records`,
-  `new_primitive`. There are no free constructor functions.
+- Typed constructors live as associated functions on `ArenaNode` (`new_statements`, `new_primitive`,
+  `new_assignment`, `new_block`, etc.), hiding whether a variant stores its payload inline inside
+  `Node` (<= 24 bytes, avoiding double allocation without inflating `size_of::<Node>()`) or boxed in
+  `ArenaBox` (> 24 bytes). There are no free constructor functions.
 - `ArenaNode` is `struct { inner: &'a RefCell<Node<'a>> }`. Identity is `ArenaNode::key()`
   (`RefCell::as_ptr().addr()`).
 - `AsNode<'a>` returns `Option<impl Deref<Target = Node<'a>>>` and provides read-only variant
