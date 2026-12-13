@@ -185,7 +185,7 @@ pub fn decompile_ast<'a>(
         ..Default::default()
     };
 
-    lua::writer::write_function(alloc, root, &writer_options)
+    lua::writer::write_function(root, &writer_options)
 }
 
 /// Rebuilds the control flow of every function of a chunk.

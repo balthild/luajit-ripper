@@ -17,9 +17,9 @@
 //! * `t.f = function(self) end` is written as `function t:f() end` when the
 //!   destination is simple enough for that.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
-
-use oxc_allocator::Allocator;
+use std::fmt::Write as _;
 
 use crate::ast::ext::*;
 use crate::ast::nodes::*;
@@ -105,11 +105,7 @@ impl Default for Options {
 /// The header of the function itself is not written: a chunk is written as the
 /// statements of its main function, and a nested function is written where the
 /// assignment that defines it is.
-pub fn write_function<'a>(
-    alloc: &'a Allocator,
-    root: ArenaNode<'a>,
-    options: &Options,
-) -> Result<String> {
+pub fn write_function(root: ArenaNode<'_>, options: &Options) -> Result<String> {
     let statements = match &*root.borrow() {
         Node::FunctionDefinition(inner) => inner.statements,
         _ => {
@@ -119,7 +115,7 @@ pub fn write_function<'a>(
         }
     };
 
-    let mut writer = Writer::new(alloc, options);
+    let mut writer = Writer::new(options);
     writer.visit_node(statements);
 
     Ok(process_queue(&writer.queue, options))
@@ -128,33 +124,47 @@ pub fn write_function<'a>(
 /// What a statement is, for the blank line rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Statement {
-    None = -1,
-    Assignment = 0,
-    FunctionCall = 1,
-    Return = 2,
-    Break = 3,
-    If = 4,
-    IteratorFor = 5,
-    NumericFor = 6,
-    RepeatUntil = 7,
-    While = 8,
-    Function = 9,
+    None,
+    Assignment,
+    FunctionCall,
+    Return,
+    Break,
+    If,
+    IteratorFor,
+    NumericFor,
+    RepeatUntil,
+    While,
+    Function,
 }
 
 impl Statement {
     /// Whether the statement owns the lines it covers.
     fn is_block(self) -> bool {
-        self as i32 >= Statement::If as i32
+        matches!(
+            self,
+            Statement::If
+                | Statement::IteratorFor
+                | Statement::NumericFor
+                | Statement::RepeatUntil
+                | Statement::While
+                | Statement::Function
+        )
     }
 }
 
-enum Command {
+enum Command<'a> {
     StartStatement(Statement),
     EndStatement(Statement),
     EndLine,
     StartBlock,
     EndBlock,
-    Write(String),
+    Write(Cow<'a, str>),
+}
+
+#[derive(Clone, Copy)]
+enum TableEntry<'a> {
+    ZeroIndex(ArenaNode<'a>),
+    Node(ArenaNode<'a>),
 }
 
 /// The part of the writer's state that belongs to one function.
@@ -177,22 +187,22 @@ impl<'a> State<'a> {
 }
 
 struct Writer<'a, 'c> {
-    alloc: &'a Allocator,
     options: &'c Options,
-    queue: Vec<Command>,
+    queue: Vec<Command<'a>>,
     path: Vec<ArenaNode<'a>>,
     skipped: Vec<HashSet<ArenaNode<'a>>>,
+    skip_depth: usize,
     states: Vec<State<'a>>,
 }
 
 impl<'a, 'c> Writer<'a, 'c> {
-    fn new(alloc: &'a Allocator, options: &'c Options) -> Self {
+    fn new(options: &'c Options) -> Self {
         Writer {
-            alloc,
             options,
             queue: Vec::new(),
             path: Vec::new(),
             skipped: vec![HashSet::new()],
+            skip_depth: 0,
             states: vec![State::new()],
         }
     }
@@ -221,7 +231,7 @@ impl<'a, 'c> Writer<'a, 'c> {
         self.queue.push(Command::EndBlock);
     }
 
-    fn write(&mut self, text: impl Into<String>) {
+    fn write(&mut self, text: impl Into<Cow<'a, str>>) {
         self.queue.push(Command::Write(text.into()));
     }
 
@@ -233,10 +243,7 @@ impl<'a, 'c> Writer<'a, 'c> {
 
     /// Marks a node as printed, so it is not printed again from elsewhere.
     fn skip(&mut self, node: ArenaNode<'a>) {
-        self.skipped
-            .last_mut()
-            .expect("the skip stack is never empty")
-            .insert(node);
+        self.skipped[self.skip_depth].insert(node);
     }
 
     /// Writes the text of a constant that stands for a name.
@@ -244,8 +251,7 @@ impl<'a, 'c> Writer<'a, 'c> {
         if let Node::Constant(constant) = &*key.borrow()
             && let ConstantValue::String(text) = &constant.value
         {
-            let text = decode_string(text);
-            self.write(text);
+            self.write(decode_string(text));
             return;
         }
 
@@ -254,15 +260,7 @@ impl<'a, 'c> Writer<'a, 'c> {
 
     // MARK: statements
 
-    fn visit_function_definition(&mut self, node: ArenaNode<'a>) {
-        let (arguments, statements) = {
-            let borrowed = node.borrow();
-            let Node::FunctionDefinition(inner) = &*borrowed else {
-                return;
-            };
-            (inner.arguments, inner.statements)
-        };
-
+    fn visit_function_definition(&mut self, inner: &FunctionDefinition<'a>) {
         let is_statement = self.state().function_name.is_some();
         let is_method = self.state().function_method;
 
@@ -300,34 +298,22 @@ impl<'a, 'c> Writer<'a, 'c> {
             self.write("function (");
         }
 
-        let mut arguments = arguments.list_contents();
+        let args_borrowed = inner.arguments.borrow();
+        let mut arguments = args_borrowed.list().map(|items| &items[..]).unwrap_or(&[]);
 
         // A method receives its `self` from the call, so it is not written.
         if is_method && !self.options.write_function_definition_self_arg {
             if !arguments.is_empty() {
-                arguments.remove(0);
+                arguments = &arguments[1..];
             }
             self.state().function_method = false;
         }
 
-        self.visit_comma_separated_list(&arguments);
+        self.visit_comma_separated_list(arguments);
         self.write(")");
         self.end_line();
 
-        // A function ends with an implicit `return`; it is not written out.
-        let ends_with_empty_return = {
-            let borrowed = statements.borrow();
-            let contents = borrowed.list().map(|items| &items[..]).unwrap_or(&[]);
-            contents.len() > 1
-                && contents
-                    .last()
-                    .is_return_and(|inner| inner.returns.list_contents().is_empty())
-        };
-        if ends_with_empty_return {
-            statements.borrow_mut().list_pop();
-        }
-
-        self.visit_node(statements);
+        self.visit_node(inner.statements);
         self.write("end");
 
         if is_statement {
@@ -335,101 +321,93 @@ impl<'a, 'c> Writer<'a, 'c> {
         }
     }
 
-    fn visit_table_constructor(&mut self, constructor: ArenaNode<'a>) {
-        let (array, records) = {
-            let borrowed = constructor.borrow();
-            let Node::TableConstructor(inner) = &*borrowed else {
-                return;
-            };
-            (inner.array, inner.records)
-        };
-
+    fn visit_table_constructor(&mut self, inner: &TableConstructor<'a>) {
         self.write("{");
-        self.skip(array);
-        self.skip(records);
+        self.skip(inner.array);
+        self.skip(inner.records);
 
-        let array_contents = array.list_contents();
-        let mut contents = array_contents.clone();
-        contents.extend(records.list_contents());
+        let array_borrowed = inner.array.borrow();
+        let array_items = array_borrowed.list().map(|items| &items[..]).unwrap_or(&[]);
+        let records_borrowed = inner.records.borrow();
+        let record_items = records_borrowed
+            .list()
+            .map(|items| &items[..])
+            .unwrap_or(&[]);
 
-        if !array_contents.is_empty() {
+        let mut entries = Vec::with_capacity(array_items.len() + record_items.len());
+        if let Some((&first, rest)) = array_items.split_first() {
             // The array part comes first, so its first entry is the first entry
             // of the combined list. Index zero is only in the array when it was
             // written explicitly; an empty placeholder stands for the value
             // that was never there.
-            let first = contents.remove(0);
             let value = match &*first.borrow() {
                 Node::ArrayRecord(record) => record.value,
                 _ => first,
             };
             if !value.is_primitive_nil() {
-                let key = crate::ast::nodes::ArenaNode::new_constant(
-                    self.alloc,
-                    Constant {
-                        value: ConstantValue::Integer(0),
-                        meta: Meta::default(),
-                    },
-                );
-                contents.insert(
-                    0,
-                    crate::ast::nodes::ArenaNode::new_table_record(
-                        self.alloc,
-                        TableRecord {
-                            key,
-                            value,
-                            meta: Meta::default(),
-                        },
-                    ),
-                );
+                entries.push(TableEntry::ZeroIndex(value));
             }
+            entries.extend(rest.iter().copied().map(TableEntry::Node));
         }
+        entries.extend(record_items.iter().copied().map(TableEntry::Node));
 
-        if self.options.compact_table_constructors && contents.len() == 1 {
-            self.visit_node(contents[0]);
-        } else if !contents.is_empty() {
+        if self.options.compact_table_constructors && entries.len() == 1 {
+            self.visit_table_entry(entries[0]);
+        } else if !entries.is_empty() {
             self.end_line();
             self.start_block();
-            self.visit_record_list(&contents);
+            self.visit_table_entries(&entries);
             self.end_block();
         }
 
         self.write("}");
     }
 
-    fn visit_table_record(&mut self, node: ArenaNode<'a>) {
-        let (key, value) = {
-            let borrowed = node.borrow();
-            let Node::TableRecord(inner) = &*borrowed else {
-                return;
-            };
-            (inner.key, inner.value)
-        };
+    fn visit_table_entry(&mut self, entry: TableEntry<'a>) {
+        match entry {
+            TableEntry::ZeroIndex(value) => {
+                self.write("[0] = ");
+                self.visit_node(value);
+            }
+            TableEntry::Node(node) => self.visit_node(node),
+        }
+    }
 
-        if key.is_valid_name() {
-            self.write_name(key);
-            self.skip(key);
+    fn visit_table_entries(&mut self, entries: &[TableEntry<'a>]) {
+        if entries.is_empty() {
+            return;
+        }
+
+        for &entry in &entries[..entries.len() - 1] {
+            self.visit_table_entry(entry);
+            self.write(",");
+            self.end_line();
+        }
+
+        self.visit_table_entry(*entries.last().expect("checked above"));
+        self.end_line();
+    }
+
+    fn visit_table_record(&mut self, inner: &TableRecord<'a>) {
+        if inner.key.is_valid_name() {
+            self.write_name(inner.key);
+            self.skip(inner.key);
             self.write(" = ");
         } else {
             self.write("[");
-            self.visit_node(key);
+            self.visit_node(inner.key);
             self.write("] = ");
         }
 
-        self.visit_node(value);
+        self.visit_node(inner.value);
     }
 
-    fn visit_assignment(&mut self, node: ArenaNode<'a>) {
-        let (kind, destinations, expressions) = {
-            let borrowed = node.borrow();
-            let Node::Assignment(inner) = &*borrowed else {
-                return;
-            };
-            (inner.kind, inner.destinations, inner.expressions)
-        };
-
-        let is_local = kind == AssignmentKind::LocalDefinition;
-        let dsts = destinations.list_contents();
-        let srcs = expressions.list_contents();
+    fn visit_assignment(&mut self, inner: &Assignment<'a>) {
+        let is_local = inner.kind == AssignmentKind::LocalDefinition;
+        let dsts_borrowed = inner.destinations.borrow();
+        let dsts = dsts_borrowed.list().map(|items| &items[..]).unwrap_or(&[]);
+        let srcs_borrowed = inner.expressions.borrow();
+        let srcs = srcs_borrowed.list().map(|items| &items[..]).unwrap_or(&[]);
 
         // A register that stands for a constant is not a variable, so an
         // assignment to one cannot be written out. It is left over from a
@@ -458,8 +436,8 @@ impl<'a, 'c> Writer<'a, 'c> {
                     self.state().function_method = destination.is_method(source);
 
                     self.visit_node(source);
-                    self.skip(destinations);
-                    self.skip(expressions);
+                    self.skip(inner.destinations);
+                    self.skip(inner.expressions);
                     return;
                 }
             }
@@ -476,29 +454,24 @@ impl<'a, 'c> Writer<'a, 'c> {
         };
         self.start_statement(statement);
 
-        self.visit_node(destinations);
+        self.visit_node(inner.destinations);
         self.write(" = ");
-        self.visit_node(expressions);
+        self.visit_node(inner.expressions);
 
         self.end_statement(statement);
     }
 
     // MARK: expression statements
 
-    fn visit_binary_operator(&mut self, node: ArenaNode<'a>) {
-        let (kind, left, right) = {
-            let borrowed = node.borrow();
-            let Node::BinaryOperator(inner) = &*borrowed else {
-                return;
-            };
-            (inner.kind, inner.left, inner.right)
-        };
+    fn visit_binary_operator(&mut self, inner: &BinaryOperator<'a>) {
+        let (kind, left, right) = (inner.kind, inner.left, inner.right);
 
         if self.options.bitop_style == BitOpStyle::BitLibrary
             && let Some(name) = bit_library_name(kind)
         {
             // The operands become arguments, so they never need braces.
-            self.write(format!("{name}("));
+            self.write(name);
+            self.write("(");
             self.visit_node(left);
             self.write(", ");
             self.visit_node(right);
@@ -555,8 +528,9 @@ impl<'a, 'c> Writer<'a, 'c> {
             // `^` is written without spaces, both here and by ljd.
             self.write("^");
         } else {
-            let operator = kind.as_str();
-            self.write(format!(" {operator} "));
+            self.write(" ");
+            self.write(kind.as_str());
+            self.write(" ");
         }
 
         if right_parentheses {
@@ -568,31 +542,25 @@ impl<'a, 'c> Writer<'a, 'c> {
         }
     }
 
-    fn visit_unary_operator(&mut self, node: ArenaNode<'a>) {
-        let (kind, operand) = {
-            let borrowed = node.borrow();
-            let Node::UnaryOperator(inner) = &*borrowed else {
-                return;
-            };
-            (inner.kind, inner.operand)
-        };
+    fn visit_unary_operator(&mut self, inner: &UnaryOperator<'a>) {
+        let (kind, operand) = (inner.kind, inner.operand);
 
         match kind {
             UnaryOperatorKind::Not => {
                 // LuaJIT compiles the constant `false` into a register of its
                 // own, so `not false` has to be written as `true`.
-                let slot = match &*operand.borrow() {
-                    Node::Identifier(identifier) => Some(identifier.slot),
-                    _ => None,
-                };
-
-                if slot == Some(SLOT_FALSE) {
-                    if let Node::Identifier(identifier) = &mut *operand.borrow_mut() {
-                        identifier.slot = SLOT_TRUE;
+                if operand.is_identifier_and(|id| {
+                    id.kind == IdentifierKind::Slot && id.slot == SLOT_FALSE
+                }) {
+                    if operand.has_error() {
+                        self.end_line();
+                        self.write("-- Decompilation error in this vicinity:");
+                        self.end_line();
                     }
-                } else {
-                    self.write("not ");
+                    self.write("true");
+                    return;
                 }
+                self.write("not ");
             }
             UnaryOperatorKind::ToString | UnaryOperatorKind::ToNumber => {
                 // ljd writes these without the call, which cannot be parsed
@@ -602,7 +570,8 @@ impl<'a, 'c> Writer<'a, 'c> {
                 } else {
                     "tonumber"
                 };
-                self.write(format!("{name}("));
+                self.write(name);
+                self.write("(");
                 self.visit_node(operand);
                 self.write(")");
                 return;
@@ -635,14 +604,8 @@ impl<'a, 'c> Writer<'a, 'c> {
         }
     }
 
-    fn visit_function_call(&mut self, node: ArenaNode<'a>) {
-        let (function, arguments, is_method) = {
-            let borrowed = node.borrow();
-            let Node::FunctionCall(inner) = &*borrowed else {
-                return;
-            };
-            (inner.function, inner.arguments, inner.is_method)
-        };
+    fn visit_function_call(&mut self, inner: &FunctionCall<'a>) {
+        let (function, arguments, is_method) = (inner.function, inner.arguments, inner.is_method);
 
         let is_statement = self.state().current_statement == Statement::None;
         if is_statement {
@@ -694,171 +657,120 @@ impl<'a, 'c> Writer<'a, 'c> {
 
     // MARK: control flow
 
-    fn visit_if(&mut self, node: ArenaNode<'a>) {
-        let (expression, then_block, elseifs, else_block) = {
-            let borrowed = node.borrow();
-            let Node::If(inner) = &*borrowed else {
-                return;
-            };
-            (
-                inner.expression,
-                inner.then_block,
-                inner.elseifs.iter().copied().collect::<Vec<_>>(),
-                inner.else_block,
-            )
-        };
-
+    fn visit_if(&mut self, inner: &If<'a>) {
         self.start_statement(Statement::If);
         self.write("if ");
-        self.visit_node(expression);
+        self.visit_node(inner.expression);
         self.write(" then");
         self.end_line();
 
-        self.visit_node(then_block);
+        self.visit_node(inner.then_block);
 
-        for branch in &elseifs {
-            self.visit_node(*branch);
+        for &branch in &inner.elseifs {
+            self.visit_node(branch);
         }
 
-        if else_block.list_contents().is_empty() {
-            self.skip(else_block);
+        let else_is_empty = inner
+            .else_block
+            .borrow()
+            .list()
+            .is_none_or(|items| items.is_empty());
+        if else_is_empty {
+            self.skip(inner.else_block);
         } else {
             self.write("else");
             self.end_line();
-            self.visit_node(else_block);
+            self.visit_node(inner.else_block);
         }
 
         self.write("end");
         self.end_statement(Statement::If);
     }
 
-    fn visit_elseif(&mut self, node: ArenaNode<'a>) {
-        let (expression, then_block) = {
-            let borrowed = node.borrow();
-            let Node::ElseIf(inner) = &*borrowed else {
-                return;
-            };
-            (inner.expression, inner.then_block)
-        };
-
+    fn visit_elseif(&mut self, inner: &ElseIf<'a>) {
         self.write("elseif ");
-        self.visit_node(expression);
+        self.visit_node(inner.expression);
         self.write(" then");
         self.end_line();
-        self.visit_node(then_block);
+        self.visit_node(inner.then_block);
     }
 
-    fn visit_while(&mut self, node: ArenaNode<'a>) {
-        let (expression, statements) = {
-            let borrowed = node.borrow();
-            let Node::While(inner) = &*borrowed else {
-                return;
-            };
-            (inner.expression, inner.statements)
-        };
-
+    fn visit_while(&mut self, inner: &While<'a>) {
         self.start_statement(Statement::While);
         self.write("while ");
-        self.visit_node(expression);
+        self.visit_node(inner.expression);
         self.write(" do");
         self.end_line();
-        self.visit_node(statements);
+        self.visit_node(inner.statements);
         self.write("end");
         self.end_statement(Statement::While);
     }
 
-    fn visit_repeat_until(&mut self, node: ArenaNode<'a>) {
-        let (expression, statements) = {
-            let borrowed = node.borrow();
-            let Node::RepeatUntil(inner) = &*borrowed else {
-                return;
-            };
-            (inner.expression, inner.statements)
-        };
-
+    fn visit_repeat_until(&mut self, inner: &RepeatUntil<'a>) {
         self.start_statement(Statement::RepeatUntil);
         self.write("repeat");
         self.end_line();
-        self.visit_node(statements);
+        self.visit_node(inner.statements);
         self.write("until ");
-        self.visit_node(expression);
+        self.visit_node(inner.expression);
         self.end_statement(Statement::RepeatUntil);
     }
 
-    fn visit_numeric_for(&mut self, node: ArenaNode<'a>) {
-        let (variable, expressions, statements) = {
-            let borrowed = node.borrow();
-            let Node::NumericFor(inner) = &*borrowed else {
-                return;
-            };
-            (inner.variable, inner.expressions, inner.statements)
-        };
-
+    fn visit_numeric_for(&mut self, inner: &NumericFor<'a>) {
         self.start_statement(Statement::NumericFor);
         self.write("for ");
-        self.visit_node(variable);
+        self.visit_node(inner.variable);
         self.write(" = ");
-        self.skip(expressions);
+        self.skip(inner.expressions);
 
         // The step is left out when it is one.
-        let mut expressions = expressions.list_contents();
-        let default_step = expressions.len() == 3
+        let exprs_borrowed = inner.expressions.borrow();
+        let mut expressions = exprs_borrowed.list().map(|items| &items[..]).unwrap_or(&[]);
+        if expressions.len() == 3
             && expressions[2]
-                .is_constant_and(|constant| constant.value == ConstantValue::Integer(1));
-        if default_step {
-            expressions.pop();
+                .is_constant_and(|constant| constant.value == ConstantValue::Integer(1))
+        {
+            expressions = &expressions[..2];
         }
 
         if expressions.is_empty() {
             return;
         }
-        for part in &expressions[..expressions.len() - 1] {
-            self.visit_node(*part);
-            self.write(", ");
-        }
-        self.visit_node(*expressions.last().expect("checked above"));
+        self.visit_comma_separated_list(expressions);
 
         self.write(" do");
         self.end_line();
-        self.visit_node(statements);
+        self.visit_node(inner.statements);
         self.write("end");
         self.end_statement(Statement::NumericFor);
     }
 
-    fn visit_iterator_for(&mut self, node: ArenaNode<'a>) {
-        let (identifiers, expressions, statements) = {
-            let borrowed = node.borrow();
-            let Node::IteratorFor(inner) = &*borrowed else {
-                return;
-            };
-            (inner.identifiers, inner.expressions, inner.statements)
-        };
-
+    fn visit_iterator_for(&mut self, inner: &IteratorFor<'a>) {
         self.start_statement(Statement::IteratorFor);
         self.write("for ");
-        self.visit_node(identifiers);
+        self.visit_node(inner.identifiers);
         self.write(" in ");
-        self.visit_node(expressions);
+        self.visit_node(inner.expressions);
         self.write(" do");
         self.end_line();
-        self.visit_node(statements);
+        self.visit_node(inner.statements);
         self.write("end");
         self.end_statement(Statement::IteratorFor);
     }
 
-    fn visit_return(&mut self, node: ArenaNode<'a>) {
-        let returns = match &*node.borrow() {
-            Node::Return(inner) => inner.returns,
-            _ => return,
-        };
-
+    fn visit_return(&mut self, inner: &Return<'a>) {
         self.start_statement(Statement::Return);
-        if returns.list_contents().is_empty() {
+        let is_empty = inner
+            .returns
+            .borrow()
+            .list()
+            .is_none_or(|items| items.is_empty());
+        if is_empty {
             self.write("return");
         } else {
             self.write("return ");
         }
-        self.visit_node(returns);
+        self.visit_node(inner.returns);
         self.end_statement(Statement::Return);
     }
 
@@ -870,7 +782,7 @@ impl<'a, 'c> Writer<'a, 'c> {
 
     // MARK: lists
 
-    fn visit_statements_list(&mut self, node: ArenaNode<'a>) {
+    fn visit_statements_list(&mut self, contents: &[ArenaNode<'a>]) {
         if self.states.len() > 1 {
             self.start_block();
         }
@@ -880,7 +792,6 @@ impl<'a, 'c> Writer<'a, 'c> {
         self.states.push(State::new());
 
         if self.options.comment_empty_blocks && self.path.len() > 1 {
-            let contents = node.list_contents();
             let parent = self.path[self.path.len() - 2];
 
             let add_comment = if contents.is_empty() {
@@ -934,143 +845,79 @@ impl<'a, 'c> Writer<'a, 'c> {
 
     // MARK: values
 
-    fn visit_identifier(&mut self, node: ArenaNode<'a>) {
-        enum Action {
-            Slot {
-                slot: u32,
-                id: Option<u32>,
-                possible_ids: Vec<u32>,
-            },
-            Upvalue(u32),
-            Named(String),
-            Nothing,
-        }
+    fn visit_identifier(&mut self, identifier: &Identifier<'a>) {
+        if identifier.kind == IdentifierKind::Slot {
+            let slot = identifier.slot;
+            if slot == SLOT_FALSE {
+                self.write("false");
+            } else if slot == SLOT_TRUE {
+                self.write("true");
+            } else {
+                let mut name = format!("slot{slot}");
+                if self.options.show_slot_ids {
+                    let single_id = identifier.id.as_ref().map(std::slice::from_ref);
+                    let ids = single_id.unwrap_or(&identifier.possible_ids[..]);
 
-        let action = match &*node.borrow() {
-            Node::Identifier(identifier) => {
-                if identifier.kind == IdentifierKind::Slot {
-                    Action::Slot {
-                        slot: identifier.slot,
-                        id: identifier.id,
-                        possible_ids: identifier.possible_ids.iter().copied().collect(),
-                    }
-                } else if let Some(name) = &identifier.name {
-                    Action::Named(name.to_string())
-                } else if identifier.kind == IdentifierKind::Upvalue {
-                    Action::Upvalue(identifier.slot)
-                } else {
-                    Action::Nothing
-                }
-            }
-            _ => Action::Nothing,
-        };
-
-        match action {
-            Action::Slot {
-                slot,
-                id,
-                possible_ids,
-            } => {
-                if slot == SLOT_FALSE {
-                    self.write("false");
-                } else if slot == SLOT_TRUE {
-                    self.write("true");
-                } else {
-                    let mut name = format!("slot{slot}");
-                    if self.options.show_slot_ids {
-                        let ids = match id {
-                            Some(id) => vec![id],
-                            None => possible_ids,
-                        };
-
-                        if !ids.is_empty() {
-                            name.push('#');
-                            if ids.len() == 1 {
-                                name.push_str(&ids[0].to_string());
-                            } else {
-                                name.push('{');
-                                for (index, id) in ids.iter().enumerate() {
-                                    if index > 0 {
-                                        name.push('|');
-                                    }
-                                    name.push_str(&id.to_string());
+                    if !ids.is_empty() {
+                        name.push('#');
+                        if ids.len() == 1 {
+                            let _ = write!(name, "{}", ids[0]);
+                        } else {
+                            name.push('{');
+                            for (index, id) in ids.iter().enumerate() {
+                                if index > 0 {
+                                    name.push('|');
                                 }
-                                name.push('}');
+                                let _ = write!(name, "{id}");
                             }
+                            name.push('}');
                         }
                     }
-                    self.write(name);
                 }
+                self.write(name);
             }
-            Action::Upvalue(slot) => {
-                let placeholder = format!("uv{slot}");
-                self.write(placeholder);
-            }
-            Action::Named(name) => self.write(name),
-            Action::Nothing => {}
+        } else if let Some(name) = identifier.name {
+            self.write(name);
+        } else if identifier.kind == IdentifierKind::Upvalue {
+            self.write(format!("uv{}", identifier.slot));
         }
     }
 
-    fn visit_table_element(&mut self, node: ArenaNode<'a>) {
-        let (key, table) = {
-            let borrowed = node.borrow();
-            let Node::TableElement(inner) = &*borrowed else {
-                return;
-            };
-            (inner.key, inner.table)
-        };
-
-        if node.is_global() {
+    fn visit_table_element(&mut self, inner: &TableElement<'a>) {
+        if inner.table.is_builtin() {
             // A global is written as its name, without the environment table.
-            self.skip(table);
-            self.skip(key);
-            self.write_name(key);
+            self.skip(inner.table);
+            self.skip(inner.key);
+            self.write_name(inner.key);
             return;
         }
 
-        let needs_parentheses = table.neighbours_a_constructor();
+        let needs_parentheses = inner.table.neighbours_a_constructor();
         if needs_parentheses {
             self.write("(");
         }
-        self.visit_node(table);
+        self.visit_node(inner.table);
         if needs_parentheses {
             self.write(")");
         }
 
-        if key.is_valid_name() {
+        if inner.key.is_valid_name() {
             self.write(".");
-            self.write_name(key);
-            self.skip(key);
+            self.write_name(inner.key);
+            self.skip(inner.key);
         } else {
             self.write("[");
-            self.visit_node(key);
+            self.visit_node(inner.key);
             self.write("]");
         }
     }
 
-    fn visit_constant(&mut self, node: ArenaNode<'a>) {
-        let value = match &*node.borrow() {
-            Node::Constant(constant) => constant.value.clone(),
-            _ => return,
-        };
-
-        match value {
-            ConstantValue::Integer(value) => {
-                let text = value.to_string();
-                self.write(text);
-            }
-            ConstantValue::Float(value) => {
-                let text = format_number(value);
-                self.write(text);
-            }
-            ConstantValue::CData(bytes) => {
-                let text = decode_string(bytes);
-                self.write(text);
-            }
-            ConstantValue::String(bytes) => {
-                let text = decode_string(bytes);
-                self.write_string_literal(&text);
-            }
+    fn visit_constant(&mut self, constant: &Constant<'a>) {
+        match constant.value {
+            ConstantValue::Integer(value) => self.write(value.to_string()),
+            ConstantValue::Float(value) => self.write(format_number(value)),
+            ConstantValue::CData(bytes) => self.write(decode_string(bytes)),
+            ConstantValue::String(bytes) => self.write_string_literal(decode_string(bytes)),
         }
     }
 
@@ -1081,17 +928,20 @@ impl<'a, 'c> Writer<'a, 'c> {
     /// contain itself once the delimiter is appended (a text ending in `]`
     /// gains one). The delimiter here takes `=` signs until the text cannot
     /// close it, so the string is never cut short.
-    fn write_string_literal(&mut self, text: &str) {
+    fn write_string_literal(&mut self, text: Cow<'a, str>) {
         if text.matches('\n').count() > 2 {
-            let level = long_string_level(text);
+            let level = long_string_level(&text);
 
-            self.write("[");
-            self.write("=".repeat(level));
-            self.write("[\n");
-            self.write(text.to_string());
-            self.write("]");
-            self.write("=".repeat(level));
-            self.write("]");
+            if level == 0 {
+                self.write("[[\n");
+                self.write(text);
+                self.write("]]");
+            } else {
+                let equals = "=".repeat(level);
+                self.write(format!("[{equals}[\n"));
+                self.write(text);
+                self.write(format!("]{equals}]"));
+            }
             return;
         }
 
@@ -1107,9 +957,10 @@ impl<'a, 'c> Writer<'a, 'c> {
                 // ljd only handles the escapes above; anything else that
                 // cannot sit in a literal is written as a numeric escape so
                 // that the text can be read back.
-                character if character.is_control() && character != '\t' => {
-                    for byte in character.to_string().as_bytes() {
-                        escaped.push_str(&format!("\\{byte}"));
+                character if character.is_control() => {
+                    let mut buf = [0u8; 4];
+                    for &byte in character.encode_utf8(&mut buf).as_bytes() {
+                        let _ = write!(escaped, "\\{byte}");
                     }
                 }
                 character => escaped.push(character),
@@ -1119,13 +970,8 @@ impl<'a, 'c> Writer<'a, 'c> {
         self.write(escaped);
     }
 
-    fn visit_primitive(&mut self, node: ArenaNode<'a>) {
-        let kind = match &*node.borrow() {
-            Node::Primitive(inner) => inner.kind,
-            _ => return,
-        };
-
-        let text = match kind {
+    fn visit_primitive(&mut self, inner: &Primitive) {
+        let text = match inner.kind {
             PrimitiveKind::False => "false",
             PrimitiveKind::True => "true",
             PrimitiveKind::Nil => "nil",
@@ -1137,12 +983,7 @@ impl<'a, 'c> Writer<'a, 'c> {
 
     /// Prints a node and its children.
     fn visit_node(&mut self, node: ArenaNode<'a>) {
-        if self
-            .skipped
-            .last()
-            .expect("the skip stack is never empty")
-            .contains(&node)
-        {
+        if self.skipped[self.skip_depth].contains(&node) {
             // A `nil` right after a comma is an empty slot in an argument
             // list, and those are written out.
             let after_comma =
@@ -1153,7 +994,10 @@ impl<'a, 'c> Writer<'a, 'c> {
         }
 
         self.skip(node);
-        self.skipped.push(HashSet::new());
+        self.skip_depth += 1;
+        if self.skip_depth == self.skipped.len() {
+            self.skipped.push(HashSet::new());
+        }
         self.path.push(node);
 
         // A node a pass gave up on is pointed out, so that the code around it
@@ -1167,119 +1011,66 @@ impl<'a, 'c> Writer<'a, 'c> {
         self.dispatch(node);
 
         self.path.pop();
-        self.skipped.pop();
+        self.skipped[self.skip_depth].clear();
+        self.skip_depth -= 1;
     }
 
     fn dispatch(&mut self, node: ArenaNode<'a>) {
-        let action = {
-            let borrowed = node.borrow();
-            match &*borrowed {
-                Node::FunctionDefinition(_) => Action::FunctionDefinition,
-                Node::TableConstructor(_) => Action::TableConstructor,
-                Node::TableRecord(_) => Action::TableRecord,
-                Node::Assignment(_) => Action::Assignment,
-                Node::BinaryOperator(_) => Action::BinaryOperator,
-                Node::UnaryOperator(_) => Action::UnaryOperator,
-                Node::FunctionCall(_) => Action::FunctionCall,
-                Node::If(_) => Action::If,
-                Node::ElseIf(_) => Action::ElseIf,
-                Node::While(_) => Action::While,
-                Node::RepeatUntil(_) => Action::RepeatUntil,
-                Node::NumericFor(_) => Action::NumericFor,
-                Node::IteratorFor(_) => Action::IteratorFor,
-                Node::Return(_) => Action::Return,
-                Node::Break => Action::Break,
-                Node::Statements(_) => Action::StatementsList,
-                Node::Identifiers(_) | Node::Variables(_) | Node::Expressions(_) => Action::List,
-                Node::Records(_) => Action::RecordsList,
-                Node::Identifier(_) => Action::Identifier,
-                Node::TableElement(_) => Action::TableElement,
-                Node::Constant(_) => Action::Constant,
-                Node::Primitive(_) => Action::Primitive,
-                Node::ArrayRecord(_) => Action::Transparent,
-                Node::Vararg => Action::Vararg,
-                Node::MulTres => Action::MulTres,
-                Node::NoOp(_) => Action::Nothing,
-                _ => Action::Transparent,
-            }
-        };
-
-        match action {
-            Action::FunctionDefinition => self.visit_function_definition(node),
-            Action::TableConstructor => self.visit_table_constructor(node),
-            Action::TableRecord => self.visit_table_record(node),
-            Action::Assignment => self.visit_assignment(node),
-            Action::BinaryOperator => self.visit_binary_operator(node),
-            Action::UnaryOperator => self.visit_unary_operator(node),
-            Action::FunctionCall => self.visit_function_call(node),
-            Action::If => self.visit_if(node),
-            Action::ElseIf => self.visit_elseif(node),
-            Action::While => self.visit_while(node),
-            Action::RepeatUntil => self.visit_repeat_until(node),
-            Action::NumericFor => self.visit_numeric_for(node),
-            Action::IteratorFor => self.visit_iterator_for(node),
-            Action::Return => self.visit_return(node),
-            Action::Break => self.visit_break(),
-            Action::StatementsList => {
-                self.visit_statements_list(node);
-                self.visit_children(node);
+        let borrowed = node.borrow();
+        match &*borrowed {
+            Node::FunctionDefinition(inner) => self.visit_function_definition(inner),
+            Node::TableConstructor(inner) => self.visit_table_constructor(inner),
+            Node::TableRecord(inner) => self.visit_table_record(inner),
+            Node::Assignment(inner) => self.visit_assignment(inner),
+            Node::BinaryOperator(inner) => self.visit_binary_operator(inner),
+            Node::UnaryOperator(inner) => self.visit_unary_operator(inner),
+            Node::FunctionCall(inner) => self.visit_function_call(inner),
+            Node::If(inner) => self.visit_if(inner),
+            Node::ElseIf(inner) => self.visit_elseif(inner),
+            Node::While(inner) => self.visit_while(inner),
+            Node::RepeatUntil(inner) => self.visit_repeat_until(inner),
+            Node::NumericFor(inner) => self.visit_numeric_for(inner),
+            Node::IteratorFor(inner) => self.visit_iterator_for(inner),
+            Node::Return(inner) => self.visit_return(inner),
+            Node::Break => self.visit_break(),
+            Node::Statements(items) => {
+                // A nested function ends with an implicit `return`; it is not
+                // written out.
+                let mut slice = &items[..];
+                if self.path.len() > 1
+                    && self.path[self.path.len() - 2].is_function_definition()
+                    && slice.len() > 1
+                    && slice.last().is_return_and(|inner| {
+                        inner.returns.borrow().list().is_none_or(|r| r.is_empty())
+                    })
+                {
+                    slice = &slice[..slice.len() - 1];
+                }
+                self.visit_statements_list(slice);
+                for &child in slice {
+                    self.visit_node(child);
+                }
                 self.leave_statements_list();
             }
-            Action::List => {
-                let contents = node.list_contents();
-                self.visit_comma_separated_list(&contents);
+            Node::Identifiers(items) | Node::Variables(items) | Node::Expressions(items) => {
+                self.visit_comma_separated_list(&items[..]);
             }
-            Action::RecordsList => {
-                let contents = node.list_contents();
-                self.visit_record_list(&contents);
+            Node::Records(items) => self.visit_record_list(&items[..]),
+            Node::Identifier(inner) => self.visit_identifier(inner),
+            Node::TableElement(inner) => self.visit_table_element(inner),
+            Node::Constant(inner) => self.visit_constant(inner),
+            Node::Primitive(inner) => self.visit_primitive(inner),
+            Node::ArrayRecord(inner) => self.visit_node(inner.value),
+            Node::Vararg => self.write("..."),
+            Node::MulTres => self.write("MULTRES"),
+            Node::NoOp(_) => {}
+            _ => {
+                for child in borrowed.children() {
+                    self.visit_node(child);
+                }
             }
-            Action::Identifier => self.visit_identifier(node),
-            Action::TableElement => self.visit_table_element(node),
-            Action::Constant => self.visit_constant(node),
-            Action::Primitive => self.visit_primitive(node),
-            Action::Vararg => self.write("..."),
-            Action::MulTres => self.write("MULTRES"),
-            Action::Nothing => {}
-            Action::Transparent => self.visit_children(node),
         }
     }
-
-    fn visit_children(&mut self, node: ArenaNode<'a>) {
-        let children = node.borrow().children();
-        for child in children {
-            self.visit_node(child);
-        }
-    }
-}
-
-enum Action {
-    FunctionDefinition,
-    TableConstructor,
-    TableRecord,
-    Assignment,
-    BinaryOperator,
-    UnaryOperator,
-    FunctionCall,
-    If,
-    ElseIf,
-    While,
-    RepeatUntil,
-    NumericFor,
-    IteratorFor,
-    Return,
-    Break,
-    StatementsList,
-    List,
-    RecordsList,
-    Identifier,
-    TableElement,
-    Constant,
-    Primitive,
-    /// A node that only holds a value, like an array record.
-    Transparent,
-    Vararg,
-    MulTres,
-    Nothing,
 }
 
 // MARK: operators
@@ -1417,7 +1208,7 @@ trait WriterNodeExt<'a>: AsNode<'a> + Sized {
             };
             let name = decode_string(name);
 
-            is_valid_identifier(&name) && !RESERVED_WORDS.contains(&name.as_str())
+            is_valid_identifier(&name) && !RESERVED_WORDS.contains(&name.as_ref())
         })
     }
 
@@ -1432,10 +1223,10 @@ trait WriterNodeExt<'a>: AsNode<'a> + Sized {
         };
 
         let arguments = match &*function {
-            Node::FunctionDefinition(inner) => inner.arguments.list_contents(),
+            Node::FunctionDefinition(inner) => inner.arguments,
             _ => return false,
         };
-        let Some(first) = arguments.first() else {
+        let Some(first) = arguments.list_first() else {
             return false;
         };
         if !first.is_identifier_and(|identifier| identifier.name == Some("self")) {
@@ -1473,7 +1264,11 @@ const RESERVED_WORDS: [&str; 21] = [
 /// byte that is not is written as a `\xNN` escape, which is what Python's
 /// `backslashreplace` does. Keeping the valid parts matters: a newline after an
 /// invalid byte is still a newline, and decides how the string is written.
-fn decode_string(bytes: &[u8]) -> String {
+fn decode_string(bytes: &[u8]) -> Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Cow::Borrowed(text);
+    }
+
     let mut out = String::with_capacity(bytes.len());
     let mut rest = bytes;
 
@@ -1491,14 +1286,14 @@ fn decode_string(bytes: &[u8]) -> String {
 
                 out.push_str(std::str::from_utf8(&rest[..valid]).expect("checked by the error"));
                 for byte in &rest[valid..valid + invalid] {
-                    out.push_str(&format!("\\x{byte:02x}"));
+                    let _ = write!(out, "\\x{byte:02x}");
                 }
                 rest = &rest[valid + invalid..];
             }
         }
     }
 
-    out
+    Cow::Owned(out)
 }
 
 /// The number of `=` signs a long string needs so that only its own closing
@@ -1507,18 +1302,15 @@ fn decode_string(bytes: &[u8]) -> String {
 /// A long string opened as `[` + `=` * n + `[` ends at the first
 /// `]` + `=` * n + `]` after it. That occurrence can also be built out of a
 /// trailing `]` of the text and the closing delimiter that follows it, which is
-/// why the whole written text is searched rather than the text alone. The
-/// smallest level whose only occurrence is the closing delimiter is the one to
-/// use.
+/// why a trailing `]` + `=` * n prefix of the closing delimiter must also be
+/// rejected. The smallest level whose only occurrence is the closing delimiter
+/// is the one to use.
 fn long_string_level(text: &str) -> usize {
     let mut level = 0;
     loop {
         let closing = format!("]{}]", "=".repeat(level));
-        let mut written = String::with_capacity(text.len() + closing.len());
-        written.push_str(text);
-        written.push_str(&closing);
-
-        if written.find(&closing) == Some(text.len()) {
+        let trailing = &closing[..level + 1];
+        if !text.ends_with(trailing) && !text.contains(&closing) {
             return level;
         }
         level += 1;
@@ -1580,12 +1372,12 @@ fn format_number(value: f64) -> String {
             text.push_str(&digits[whole..]);
         } else {
             text.push_str(digits);
-            text.push_str("0".repeat(whole - digits.len()).as_str());
+            text.extend(std::iter::repeat_n('0', whole - digits.len()));
             text.push_str(".0");
         }
     } else {
         text.push_str("0.");
-        text.push_str("0".repeat((-leading - 1) as usize).as_str());
+        text.extend(std::iter::repeat_n('0', (-leading - 1) as usize));
         text.push_str(digits);
     }
 
@@ -1595,7 +1387,7 @@ fn format_number(value: f64) -> String {
 // MARK: queue rendering
 
 /// The next command that is neither a line break nor text.
-fn next_significant(queue: &[Command], index: usize) -> Option<&Command> {
+fn next_significant<'a>(queue: &'a [Command<'a>], index: usize) -> Option<&'a Command<'a>> {
     let mut i = index + 1;
 
     while i < queue.len() {
@@ -1609,7 +1401,7 @@ fn next_significant(queue: &[Command], index: usize) -> Option<&Command> {
 }
 
 /// Turns the commands into the text they stand for.
-fn process_queue(queue: &[Command], options: &Options) -> String {
+fn process_queue(queue: &[Command<'_>], options: &Options) -> String {
     let mut out = String::new();
     let mut indent = 0usize;
     let mut line_broken = true;
@@ -1648,4 +1440,168 @@ fn process_queue(queue: &[Command], options: &Options) -> String {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use oxc_allocator::{Allocator, ArenaVec};
+
+    use super::*;
+
+    #[test]
+    fn writing_the_same_ast_twice_produces_identical_output() {
+        let arena = Allocator::default();
+        let alloc = &arena;
+
+        // Nested function ending with an empty `return` (must not mutate the
+        // nested statement list).
+        let empty_return = ArenaNode::new_return(
+            alloc,
+            Return {
+                returns: ArenaNode::new_expressions(alloc, Vec::new()),
+                meta: Meta::default(),
+            },
+        );
+        let one = ArenaNode::new_constant(
+            alloc,
+            Constant {
+                value: ConstantValue::Integer(1),
+                meta: Meta::default(),
+            },
+        );
+        let ret_one = ArenaNode::new_return(
+            alloc,
+            Return {
+                returns: ArenaNode::new_expressions(alloc, [one]),
+                meta: Meta::default(),
+            },
+        );
+        let nested_fn = ArenaNode::new_function_definition(
+            alloc,
+            FunctionDefinition {
+                arguments: ArenaNode::new_identifiers(alloc, Vec::new()),
+                statements: ArenaNode::new_statements(alloc, [ret_one, empty_return]),
+                upvalues: ArenaVec::new_in(&alloc),
+                debug: alloc.alloc(crate::bytecode::DebugInfo::new_in(alloc)),
+                instruction_count: 0,
+                meta: Meta::default(),
+            },
+        );
+        let fn_var = ArenaNode::new_identifier(
+            alloc,
+            Identifier::new(alloc, IdentifierKind::Local, 0, Meta::default()),
+        );
+        if let Node::Identifier(inner) = &mut *fn_var.borrow_mut() {
+            inner.name = Some("f");
+        }
+        let fn_assign = ArenaNode::new_assignment(
+            alloc,
+            Assignment {
+                expressions: ArenaNode::new_expressions(alloc, [nested_fn]),
+                destinations: ArenaNode::new_variables(alloc, [fn_var]),
+                kind: AssignmentKind::LocalDefinition,
+                meta: Meta::default(),
+            },
+        );
+
+        // Table constructor with a non-nil index-0 array record (must not
+        // allocate throwaway nodes or mutate the AST).
+        let zero_val = ArenaNode::new_constant(
+            alloc,
+            Constant {
+                value: ConstantValue::Integer(42),
+                meta: Meta::default(),
+            },
+        );
+        let array_rec = ArenaNode::new_array_record(
+            alloc,
+            ArrayRecord {
+                value: zero_val,
+                meta: Meta::default(),
+            },
+        );
+        let table = ArenaNode::new_table_constructor(
+            alloc,
+            TableConstructor {
+                array: ArenaNode::new_records(alloc, [array_rec]),
+                records: ArenaNode::new_records(alloc, Vec::new()),
+                meta: Meta::default(),
+            },
+        );
+        let tbl_var = ArenaNode::new_identifier(
+            alloc,
+            Identifier::new(alloc, IdentifierKind::Local, 1, Meta::default()),
+        );
+        if let Node::Identifier(inner) = &mut *tbl_var.borrow_mut() {
+            inner.name = Some("t");
+        }
+        let tbl_assign = ArenaNode::new_assignment(
+            alloc,
+            Assignment {
+                expressions: ArenaNode::new_expressions(alloc, [table]),
+                destinations: ArenaNode::new_variables(alloc, [tbl_var]),
+                kind: AssignmentKind::LocalDefinition,
+                meta: Meta::default(),
+            },
+        );
+
+        // `not SLOT_FALSE` (must not mutate `identifier.slot` to `SLOT_TRUE`).
+        let false_slot = ArenaNode::new_identifier(
+            alloc,
+            Identifier::new(alloc, IdentifierKind::Slot, SLOT_FALSE, Meta::default()),
+        );
+        let not_false = ArenaNode::new_unary(
+            alloc,
+            UnaryOperator {
+                kind: UnaryOperatorKind::Not,
+                operand: false_slot,
+                meta: Meta::default(),
+            },
+        );
+        let flag_var = ArenaNode::new_identifier(
+            alloc,
+            Identifier::new(alloc, IdentifierKind::Local, 2, Meta::default()),
+        );
+        if let Node::Identifier(inner) = &mut *flag_var.borrow_mut() {
+            inner.name = Some("b");
+        }
+        let bool_assign = ArenaNode::new_assignment(
+            alloc,
+            Assignment {
+                expressions: ArenaNode::new_expressions(alloc, [not_false]),
+                destinations: ArenaNode::new_variables(alloc, [flag_var]),
+                kind: AssignmentKind::LocalDefinition,
+                meta: Meta::default(),
+            },
+        );
+
+        let root = ArenaNode::new_function_definition(
+            alloc,
+            FunctionDefinition {
+                arguments: ArenaNode::new_identifiers(alloc, Vec::new()),
+                statements: ArenaNode::new_statements(alloc, [fn_assign, tbl_assign, bool_assign]),
+                upvalues: ArenaVec::new_in(&alloc),
+                debug: alloc.alloc(crate::bytecode::DebugInfo::new_in(alloc)),
+                instruction_count: 0,
+                meta: Meta::default(),
+            },
+        );
+
+        let options = Options::default();
+        let first = write_function(root, &options).expect("first render");
+        let second = write_function(root, &options).expect("second render");
+        assert_eq!(first, second);
+        assert!(first.contains("local b = true"));
+        assert!(first.contains("[0] = 42"));
+    }
+
+    #[test]
+    fn long_string_level_avoids_inner_and_trailing_delimiters() {
+        assert_eq!(long_string_level("hello\nworld\nfoo\nbar"), 0);
+        assert_eq!(long_string_level("ends with ]"), 1);
+        assert_eq!(long_string_level("contains ]] inside"), 1);
+        assert_eq!(long_string_level("ends with ]="), 0);
+        assert_eq!(long_string_level("a]=] and ]"), 2);
+        assert_eq!(long_string_level("contains ]], ]=] and ends with ]=="), 3);
+    }
 }

@@ -62,8 +62,7 @@ fn assignment(name: &str, value: i32) -> ArenaNode<'static> {
 
 /// Renders a function definition with the default options.
 fn render(function: ArenaNode<'static>) -> String {
-    writer::write_function(support::arena(), function, &writer::Options::default())
-        .expect("renderable")
+    writer::write_function(function, &writer::Options::default()).expect("renderable")
 }
 
 #[test]
