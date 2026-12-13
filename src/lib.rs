@@ -51,7 +51,7 @@ pub mod lua;
 use oxc_allocator::Allocator;
 
 use crate::ast::ext::*;
-use crate::ast::nodes::{ArenaNode, Node};
+use crate::ast::nodes::ArenaNode;
 use crate::ast::unwarper::Recovery;
 pub use crate::error::{Error, Result};
 pub use crate::lua::writer::{BitOpStyle, Indent};
@@ -168,7 +168,11 @@ pub fn decompile_ast<'a>(
         },
     )?;
 
-    unwarp_chunk(alloc, root, options)?;
+    let recovery = match options.on_function_error {
+        OnFunctionError::Fail => Recovery::Off,
+        OnFunctionError::Mark => Recovery::On,
+    };
+    ast::unwarper::unwarp_chunk(alloc, root, recovery)?;
 
     ast::locals::mark_local_definitions(alloc, root);
 
@@ -186,53 +190,4 @@ pub fn decompile_ast<'a>(
     };
 
     lua::writer::write_function(root, &writer_options)
-}
-
-/// Rebuilds the control flow of every function of a chunk.
-///
-/// Each function is done on its own, so that a function that cannot be
-/// decompiled does not take the rest of the chunk down with it.
-fn unwarp_chunk<'a>(alloc: &'a Allocator, root: ArenaNode<'a>, options: &Options) -> Result<()> {
-    // The nested functions come first, so that a function is finished before
-    // the one that contains it is looked at.
-    let mut functions = root.functions();
-    functions.reverse();
-
-    // Recovering is asked for when the caller wants the chunk to come out
-    // whole: a function that cannot be structured is then written as far as it
-    // got instead of being reported.
-    let recovery = match options.on_function_error {
-        OnFunctionError::Fail => Recovery::Off,
-        OnFunctionError::Mark => Recovery::On,
-    };
-
-    for function in functions {
-        // A pass that gives up on a region is handled inside `unwarp`, which
-        // opens the function with a call that raises. What reaches here is only
-        // a function whose tree could not be flattened at all, and that one has
-        // no recovered code left to keep.
-        if let Err(error) = ast::unwarper::unwarp(alloc, function, recovery) {
-            match options.on_function_error {
-                OnFunctionError::Fail => return Err(error),
-                OnFunctionError::Mark => mark_function_failed(alloc, function),
-            }
-        }
-    }
-
-    Ok(())
-}
-
-/// Replaces the body of a function with a call that reports the failure.
-fn mark_function_failed<'a>(alloc: &'a Allocator, function: ArenaNode<'a>) {
-    let call = ast::helpers::new_error_call(alloc, ast::helpers::FAILED_MESSAGE);
-
-    // The function is marked as well as emptied: what it says is written out,
-    // so nothing that reads the source can tell it apart from a function that
-    // was decompiled. `has_recovery` is what tells a caller the chunk it just
-    // got back is only partly decompiled.
-    function.mark_failure();
-
-    if let Node::FunctionDefinition(inner) = &mut *function.borrow_mut() {
-        inner.statements.borrow_mut().list_set_contents([call]);
-    }
 }

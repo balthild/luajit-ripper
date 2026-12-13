@@ -28,7 +28,7 @@ ast::slotworks::eliminate_temporary -- Temporary register inlining
 ast::unwarper::unwarp_chunk -- Control flow restructuring
   │   ├── fix_loops (x2)
   │   ├── unwarp_expressions (x2)
-  │   ├── unwarp_loops (x2)
+  │   ├── verify_no_loops (x2)
   │   ├── unwarp_ifs
   │   ├── cleanup_ast
   │   ├── glue_flows

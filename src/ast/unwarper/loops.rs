@@ -21,8 +21,11 @@ use crate::error::{Error, Result};
 
 /// Which kind of `break` a block holds, for the pass that retargets the warps
 /// that leave a loop.
-const BREAK_INFINITE: u8 = 0;
-const BREAK_ONE_USE: u8 = 1;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BreakKind {
+    Infinite,
+    OneUse,
+}
 
 /// Ends the loops of one block list.
 pub fn fix_loops<'a>(
@@ -37,19 +40,10 @@ pub fn fix_loops<'a>(
     }
 
     let fixed = cleanup_breaks_and_if_ends(alloc, &loops, &mut blocks)?;
-    let mut replacements: Vec<(ArenaNode<'a>, ArenaNode<'a>)> = Vec::new();
-    let lookup =
-        |replacements: &[(ArenaNode<'a>, ArenaNode<'a>)], node: ArenaNode<'a>| -> ArenaNode<'a> {
-            for (from, to) in replacements {
-                if *from == node {
-                    return *to;
-                }
-            }
-            node
-        };
+    let mut replacements = ReplacementMap::new();
 
     for (start, end) in fixed {
-        let end = lookup(&replacements, end);
+        let end = replacements.resolve(end);
         let mut start_index = position(&blocks, start)?;
         let end_index = position(&blocks, end)?;
         // The outermost block that marks the start of the body.
@@ -113,8 +107,8 @@ pub fn fix_loops<'a>(
                 let before = blocks[..start_index].to_vec();
                 if !before.is_empty() {
                     let old_start = blocks[start_index];
-                    replace_targets(alloc, &before, old_start, block, false);
-                    replacements.push((old_start, block));
+                    replace_targets(&before, old_start, block, false);
+                    replacements.record(old_start, block);
                 }
                 before
             } else {
@@ -127,10 +121,10 @@ pub fn fix_loops<'a>(
             blocks = new_blocks;
         }
 
-        validate_loop_body(&built.body)?;
+        validate_blocks(&built.body, false)?;
     }
 
-    validate_block_list(&blocks)?;
+    validate_blocks(&blocks, true)?;
     Ok(blocks)
 }
 
@@ -140,12 +134,10 @@ pub fn fix_loops<'a>(
 ///
 /// This is a check rather than a step: the loops are all built by
 /// [`fix_loops`], and anything left here means the graph was not understood.
-pub fn unwarp_loops<'a>(
-    alloc: &'a Allocator,
-    blocks: Vec<ArenaNode<'a>>,
+pub fn verify_no_loops(
+    blocks: Vec<ArenaNode<'_>>,
     repeat_until: bool,
-) -> Result<Vec<ArenaNode<'a>>> {
-    let _ = alloc;
+) -> Result<Vec<ArenaNode<'_>>> {
     let loops = find_all_loops(&blocks, repeat_until)?;
     if !loops.is_empty() {
         return Err(internal("a loop was left over"));
@@ -472,7 +464,7 @@ fn loop_build_block<'a>(
     );
     block.borrow_mut().block_set_flow_to(alloc, end);
 
-    replace_targets(alloc, blocks, first, block, false);
+    replace_targets(blocks, first, block, false);
 
     // The end block is left without a target: it may point outside the loop,
     // which would confuse the checks that follow.
@@ -495,7 +487,7 @@ fn unwarp_breaks<'a>(
         blocks_set.insert(*block);
     }
 
-    let ends = next_block.possible_ends()?;
+    let ends = next_block.possible_ends();
 
     let mut breaks: HashSet<ArenaNode<'a>> = HashSet::new();
     let mut patched: Vec<ArenaNode<'a>> = Vec::new();
@@ -564,7 +556,7 @@ fn unwarp_breaks<'a>(
         return Ok(());
     }
 
-    let mut breaks_stack: Vec<(u8, ArenaNode<'a>)> = Vec::new();
+    let mut breaks_stack: Vec<(BreakKind, ArenaNode<'a>)> = Vec::new();
     let mut warps_out: Vec<ArenaNode<'a>> = Vec::new();
     let mut pending_break: Option<ArenaNode<'a>> = None;
 
@@ -574,9 +566,9 @@ fn unwarp_breaks<'a>(
         if breaks.contains(&block) {
             pending_break = None;
             let kind = if block.block_warpins() == 0 {
-                BREAK_ONE_USE
+                BreakKind::OneUse
             } else {
-                BREAK_INFINITE
+                BreakKind::Infinite
             };
             breaks_stack.push((kind, block));
             continue;
@@ -617,7 +609,7 @@ fn unwarp_breaks<'a>(
 
             warp.borrow_mut().set_target(Some(top.1));
 
-            if top.0 == BREAK_ONE_USE {
+            if top.0 == BreakKind::OneUse {
                 pending_break = breaks_stack.pop().map(|entry| entry.1);
                 warps_out.clear();
             } else {
@@ -635,7 +627,7 @@ fn unwarp_breaks<'a>(
 
     while breaks_stack
         .last()
-        .is_some_and(|(kind, _)| *kind == BREAK_INFINITE)
+        .is_some_and(|(kind, _)| *kind == BreakKind::Infinite)
     {
         breaks_stack.pop();
     }
@@ -655,7 +647,7 @@ fn unwarp_breaks<'a>(
 
 impl<'a> ArenaNode<'a> {
     /// The blocks a jump chain can end at, starting at this block.
-    fn possible_ends(self) -> Result<HashSet<ArenaNode<'a>>> {
+    fn possible_ends(self) -> HashSet<ArenaNode<'a>> {
         let mut ends: HashSet<ArenaNode<'a>> = HashSet::new();
         ends.insert(self);
 
@@ -679,7 +671,7 @@ impl<'a> ArenaNode<'a> {
             cursor = target;
         }
 
-        Ok(ends)
+        ends
     }
 }
 
@@ -705,195 +697,227 @@ fn unwarp_loop<'a>(
     let warp = start
         .block_warp()
         .ok_or_else(|| internal("a loop head without a warp"))?;
-    let is_iterator = warp.is_iterator_warp();
-    let is_numeric = warp.is_numeric_loop_warp();
-
     let last_warp = last.block_warp().unwrap_or(warp);
-    let last_is_unconditional = last_warp.is_unconditional_warp();
 
-    if is_iterator {
-        if !last_is_unconditional || last_warp.warp_target() != Some(start) {
-            return Err(internal("an iterator loop does not jump back to its start"));
-        }
-
-        let (first_address, _) = body
-            .first()
-            .and_then(|block| block.block_range())
-            .ok_or_else(|| internal("an iterator loop without a body"))?;
-
-        let (identifiers, controls) = match &*warp.borrow() {
-            Node::IteratorWarp(inner) => (inner.variables, inner.controls),
-            _ => unreachable!("checked above"),
-        };
-
-        let node_loop = ArenaNode::new_iterator_for(
-            alloc,
-            IteratorFor {
-                identifiers,
-                expressions: controls,
-                statements: ArenaNode::new_statements(alloc, body.iter().copied()),
-                meta: Meta::new(first_address, 0),
-            },
-        );
-
-        let first = *body
-            .first()
-            .ok_or_else(|| internal("an iterator loop without a body"))?;
-        start.borrow_mut().block_set_flow_to(alloc, first);
-
-        return Ok(BuiltLoop {
-            node: node_loop,
-            body,
-        });
+    if warp.is_iterator_warp() {
+        return build_iterator_loop(alloc, start, warp, last_warp, body);
+    }
+    if warp.is_numeric_loop_warp() {
+        return build_numeric_loop(alloc, start, warp, last_warp, body);
+    }
+    if last_warp.is_unconditional_warp() {
+        return build_while_or_constant_loop(alloc, start, end, warp, last_warp, body, &expr_body);
     }
 
-    if is_numeric {
-        if !last_is_unconditional || last_warp.warp_target() != Some(start) {
-            return Err(internal("a numeric loop does not jump back to its start"));
-        }
+    build_repeat_until_loop(alloc, start, last_warp, body)
+}
 
-        let (first_address, _) = body
-            .first()
-            .and_then(|block| block.block_range())
-            .ok_or_else(|| internal("a numeric loop without a body"))?;
-
-        let (index, controls) = match &*warp.borrow() {
-            Node::NumericLoopWarp(inner) => (inner.index, inner.controls),
-            _ => unreachable!("checked above"),
-        };
-
-        let node_loop = ArenaNode::new_numeric_for(
-            alloc,
-            NumericFor {
-                variable: index,
-                expressions: controls,
-                statements: ArenaNode::new_statements(alloc, body.iter().copied()),
-                meta: Meta::new(first_address, 0),
-            },
-        );
-
-        let first = *body
-            .first()
-            .ok_or_else(|| internal("a numeric loop without a body"))?;
-        start.borrow_mut().block_set_flow_to(alloc, first);
-
-        return Ok(BuiltLoop {
-            node: node_loop,
-            body,
-        });
+fn build_iterator_loop<'a>(
+    alloc: &'a Allocator,
+    start: ArenaNode<'a>,
+    warp: ArenaNode<'a>,
+    last_warp: ArenaNode<'a>,
+    body: Vec<ArenaNode<'a>>,
+) -> Result<BuiltLoop<'a>> {
+    if !last_warp.is_unconditional_warp() || last_warp.warp_target() != Some(start) {
+        return Err(internal("an iterator loop does not jump back to its start"));
     }
 
-    if last_is_unconditional {
-        if last_warp.warp_target() != Some(start) {
-            return Err(internal("a loop does not jump back to its start"));
-        }
+    let first = *body
+        .first()
+        .ok_or_else(|| internal("an iterator loop without a body"))?;
+    let (first_address, _) = first
+        .block_range()
+        .ok_or_else(|| internal("an iterator loop without a body"))?;
 
-        let mut body = body;
+    let (identifiers, controls) = match &*warp.borrow() {
+        Node::IteratorWarp(inner) => (inner.variables, inner.controls),
+        _ => unreachable!("checked by caller"),
+    };
 
-        let node_loop = if warp.is_flow() {
-            // `while true` and `repeat ... until false`: the condition is
-            // constant, and the `repeat` form has a block of its own to drop.
-            let previous = if body.len() > 1 {
-                body.get(body.len() - 2).copied()
-            } else {
-                None
-            };
-            let is_repeat_false = previous.is_some_and(|previous| {
-                let Some(warp) = previous.block_warp() else {
-                    return false;
-                };
-                warp.is_jump()
-                    && warp.warp_target() == Some(last)
-                    && (body.len() <= 2
-                        || body
-                            .get(body.len() - 3)
-                            .and_then(|block| block.block_warp())
-                            .is_flow())
-            });
+    let node_loop = ArenaNode::new_iterator_for(
+        alloc,
+        IteratorFor {
+            identifiers,
+            expressions: controls,
+            statements: ArenaNode::new_statements(alloc, body.iter().copied()),
+            meta: Meta::new(first_address, 0),
+        },
+    );
 
-            if is_repeat_false {
-                body.pop();
-                let expression = ArenaNode::new_primitive(alloc, PrimitiveKind::False);
-                let inner_statements = ArenaNode::new_statements(alloc, body.iter().copied());
-                ArenaNode::new_repeat_until(
-                    alloc,
-                    RepeatUntil {
-                        expression,
-                        statements: inner_statements,
-                        meta: Meta::default(),
-                    },
-                )
-            } else {
-                let expression = ArenaNode::new_primitive(alloc, PrimitiveKind::True);
-                let inner_statements = ArenaNode::new_statements(alloc, body.iter().copied());
-                ArenaNode::new_while(
-                    alloc,
-                    While {
-                        expression,
-                        statements: inner_statements,
-                        meta: Meta::default(),
-                    },
-                )
-            }
+    start.borrow_mut().block_set_flow_to(alloc, first);
+
+    Ok(BuiltLoop {
+        node: node_loop,
+        body,
+    })
+}
+
+fn build_numeric_loop<'a>(
+    alloc: &'a Allocator,
+    start: ArenaNode<'a>,
+    warp: ArenaNode<'a>,
+    last_warp: ArenaNode<'a>,
+    body: Vec<ArenaNode<'a>>,
+) -> Result<BuiltLoop<'a>> {
+    if !last_warp.is_unconditional_warp() || last_warp.warp_target() != Some(start) {
+        return Err(internal("a numeric loop does not jump back to its start"));
+    }
+
+    let first = *body
+        .first()
+        .ok_or_else(|| internal("a numeric loop without a body"))?;
+    let (first_address, _) = first
+        .block_range()
+        .ok_or_else(|| internal("a numeric loop without a body"))?;
+
+    let (index, controls) = match &*warp.borrow() {
+        Node::NumericLoopWarp(inner) => (inner.index, inner.controls),
+        _ => unreachable!("checked by caller"),
+    };
+
+    let node_loop = ArenaNode::new_numeric_for(
+        alloc,
+        NumericFor {
+            variable: index,
+            expressions: controls,
+            statements: ArenaNode::new_statements(alloc, body.iter().copied()),
+            meta: Meta::new(first_address, 0),
+        },
+    );
+
+    start.borrow_mut().block_set_flow_to(alloc, first);
+
+    Ok(BuiltLoop {
+        node: node_loop,
+        body,
+    })
+}
+
+fn build_while_or_constant_loop<'a>(
+    alloc: &'a Allocator,
+    start: ArenaNode<'a>,
+    end: ArenaNode<'a>,
+    warp: ArenaNode<'a>,
+    last_warp: ArenaNode<'a>,
+    mut body: Vec<ArenaNode<'a>>,
+    expr_body: &[ArenaNode<'a>],
+) -> Result<BuiltLoop<'a>> {
+    if last_warp.warp_target() != Some(start) {
+        return Err(internal("a loop does not jump back to its start"));
+    }
+
+    let last = body.last().copied().unwrap_or(start);
+
+    let node_loop = if warp.is_flow() {
+        // `while true` and `repeat ... until false`: the condition is
+        // constant, and the `repeat` form has a block of its own to drop.
+        let previous = if body.len() > 1 {
+            body.get(body.len() - 2).copied()
         } else {
-            // The condition is everything before the first block that flows
-            // into the next one.
-            let mut i = body.len().saturating_sub(1);
-            for (index, block) in body.iter().enumerate() {
-                if block.block_warp().is_flow() {
-                    i = index;
-                    break;
-                }
-            }
+            None
+        };
+        let is_repeat_false = previous.is_some_and(|previous| {
+            let Some(warp) = previous.block_warp() else {
+                return false;
+            };
+            warp.is_jump()
+                && warp.warp_target() == Some(last)
+                && (body.len() <= 2
+                    || body
+                        .get(body.len() - 3)
+                        .and_then(|block| block.block_warp())
+                        .is_flow())
+        });
 
-            let mut expression = expr_body.clone();
-            expression.extend_from_slice(&body[..i]);
-            body = body[i..].to_vec();
-
-            // An empty condition means the back edge was not left by a loop
-            // the compiler knows: a `goto` jumping back leaves no marker and
-            // no condition behind. Say so instead of failing on the empty
-            // body further down.
-            if expression.is_empty() {
-                return Err(Error::Unsupported(
-                    "goto statements are not supported".to_string(),
-                ));
-            }
-
-            fix_expression(&expression, start, end);
-
-            let true_block = *body
-                .first()
-                .ok_or_else(|| internal("a while loop without a body"))?;
-
-            let condition =
-                compile_expression(alloc, &expression, None, Some(true_block), Some(end))?;
-
+        if is_repeat_false {
+            body.pop();
+            let expression = ArenaNode::new_primitive(alloc, PrimitiveKind::False);
             let inner_statements = ArenaNode::new_statements(alloc, body.iter().copied());
-            ArenaNode::new_while(
+            ArenaNode::new_repeat_until(
                 alloc,
-                While {
-                    expression: condition,
+                RepeatUntil {
+                    expression,
                     statements: inner_statements,
                     meta: Meta::default(),
                 },
             )
-        };
+        } else {
+            let expression = ArenaNode::new_primitive(alloc, PrimitiveKind::True);
+            let inner_statements = ArenaNode::new_statements(alloc, body.iter().copied());
+            ArenaNode::new_while(
+                alloc,
+                While {
+                    expression,
+                    statements: inner_statements,
+                    meta: Meta::default(),
+                },
+            )
+        }
+    } else {
+        // The condition is everything before the first block that flows
+        // into the next one.
+        let mut i = body.len().saturating_sub(1);
+        for (index, block) in body.iter().enumerate() {
+            if block.block_warp().is_flow() {
+                i = index;
+                break;
+            }
+        }
 
-        fix_nested_ifs(alloc, &mut body, start)?;
+        let mut expression = expr_body.to_vec();
+        expression.extend_from_slice(&body[..i]);
+        body = body[i..].to_vec();
 
-        let condition_end = expr_body.last().copied().unwrap_or(start);
-        let first = *body
+        // An empty condition means the back edge was not left by a loop
+        // the compiler knows: a `goto` jumping back leaves no marker and
+        // no condition behind. Say so instead of failing on the empty
+        // body further down.
+        if expression.is_empty() {
+            return Err(Error::Unsupported(
+                "goto statements are not supported".to_string(),
+            ));
+        }
+
+        fix_expression(&expression, start, end);
+
+        let true_block = *body
             .first()
-            .ok_or_else(|| internal("a loop without a body"))?;
-        condition_end.borrow_mut().block_set_flow_to(alloc, first);
+            .ok_or_else(|| internal("a while loop without a body"))?;
 
-        return Ok(BuiltLoop {
-            node: node_loop,
-            body,
-        });
-    }
+        let condition = compile_expression(alloc, &expression, None, Some(true_block), Some(end))?;
 
+        let inner_statements = ArenaNode::new_statements(alloc, body.iter().copied());
+        ArenaNode::new_while(
+            alloc,
+            While {
+                expression: condition,
+                statements: inner_statements,
+                meta: Meta::default(),
+            },
+        )
+    };
+
+    fix_nested_ifs(alloc, &mut body, start)?;
+
+    let condition_end = expr_body.last().copied().unwrap_or(start);
+    let first = *body
+        .first()
+        .ok_or_else(|| internal("a loop without a body"))?;
+    condition_end.borrow_mut().block_set_flow_to(alloc, first);
+
+    Ok(BuiltLoop {
+        node: node_loop,
+        body,
+    })
+}
+
+fn build_repeat_until_loop<'a>(
+    alloc: &'a Allocator,
+    start: ArenaNode<'a>,
+    last_warp: ArenaNode<'a>,
+    body: Vec<ArenaNode<'a>>,
+) -> Result<BuiltLoop<'a>> {
     // `repeat ... until <condition>`: the condition ends with a branch back to
     // the start of the loop.
     if !last_warp.is_conditional_warp() {
@@ -903,37 +927,34 @@ fn unwarp_loop<'a>(
         return Err(internal("a repeat loop does not branch back to its start"));
     }
 
-    let mut i = body.len() as isize - 1;
-    while i >= 0 {
-        let block = body[i as usize];
+    let mut split = None;
+    for index in (0..body.len()).rev() {
+        let block = body[index];
         let warp = block
             .block_warp()
             .ok_or_else(|| internal("a block without a warp"))?;
-        let (flow, empty) = {
-            let borrowed = warp.borrow();
-            (borrowed.is_flow(), block.block_contents().is_empty())
-        };
+        let flow = warp.borrow().is_flow();
+        let empty = block.block_contents().is_empty();
 
         if flow {
-            i += 1;
+            split = Some(index + 1);
             break;
         }
         if !empty {
+            split = Some(index);
             break;
         }
-
-        i -= 1;
     }
 
-    if i < 0 {
+    let Some(split) = split else {
+        return Err(internal("a repeat loop without a condition"));
+    };
+    if split >= body.len() {
         return Err(internal("a repeat loop without a condition"));
     }
 
-    let mut expression = body[i as usize..].to_vec();
-    let mut body = body[..i as usize + 1].to_vec();
-    if expression.is_empty() {
-        return Err(internal("a repeat loop without a condition"));
-    }
+    let mut expression = body[split..].to_vec();
+    let mut body = body[..=split].to_vec();
 
     let first = expression[0];
     if first.block_warp().is_jump() {
@@ -1076,50 +1097,14 @@ fn fix_expression<'a>(blocks: &[ArenaNode<'a>], start: ArenaNode<'a>, end: Arena
 
 // MARK: validation
 
-/// Checks that everything a loop body branches to is inside it.
-fn validate_loop_body<'a>(body: &[ArenaNode<'a>]) -> Result<()> {
-    for (index, block) in body.iter().enumerate() {
-        let Some(warp) = block.block_warp() else {
-            continue;
-        };
-        let borrowed = warp.borrow();
+/// Checks that every warp in `blocks` stays inside `blocks`.
+///
+/// When `check_all_warps` is true (finished block list), non-conditional warps
+/// including end warps are verified via `warp_target_or_end`; when false (loop
+/// body), only unconditional jumps and branches are checked.
+fn validate_blocks(blocks: &[ArenaNode<'_>], check_all_warps: bool) -> Result<()> {
+    let block_set: HashSet<ArenaNode<'_>> = blocks.iter().copied().collect();
 
-        if borrowed.is_flow() {
-            let target = borrowed
-                .warp_target()
-                .ok_or_else(|| internal("a flow without a target"))?;
-            if Some(target) != body.get(index + 1).copied() {
-                return Err(internal("a loop body does not flow on to the next block"));
-            }
-        }
-
-        match &*borrowed {
-            Node::ConditionalWarp(inner) => {
-                for target in [inner.true_target, inner.false_target]
-                    .into_iter()
-                    .flatten()
-                {
-                    if !body.contains(&target) {
-                        return Err(internal("a branch leaves the loop body"));
-                    }
-                }
-            }
-            Node::UnconditionalWarp(inner) => {
-                if let Some(target) = inner.target
-                    && !body.contains(&target)
-                {
-                    return Err(internal("a jump leaves the loop body"));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    Ok(())
-}
-
-/// Checks that every warp of a finished list points inside it.
-fn validate_block_list<'a>(blocks: &[ArenaNode<'a>]) -> Result<()> {
     for (index, block) in blocks.iter().enumerate() {
         let Some(warp) = block.block_warp() else {
             continue;
@@ -1131,7 +1116,11 @@ fn validate_block_list<'a>(blocks: &[ArenaNode<'a>]) -> Result<()> {
                 .warp_target()
                 .ok_or_else(|| internal("a flow without a target"))?;
             if Some(target) != blocks.get(index + 1).copied() {
-                return Err(internal("a block does not flow on to the next block"));
+                return Err(internal(if check_all_warps {
+                    "a block does not flow on to the next block"
+                } else {
+                    "a loop body does not flow on to the next block"
+                }));
             }
         }
 
@@ -1141,18 +1130,34 @@ fn validate_block_list<'a>(blocks: &[ArenaNode<'a>]) -> Result<()> {
                     .into_iter()
                     .flatten()
                 {
-                    if !blocks.contains(&target) {
-                        return Err(internal("a branch leaves the statement list"));
+                    if !block_set.contains(&target) {
+                        return Err(internal(if check_all_warps {
+                            "a branch leaves the statement list"
+                        } else {
+                            "a branch leaves the loop body"
+                        }));
                     }
                 }
             }
-            _ => {
+            Node::UnconditionalWarp(inner) => {
+                if let Some(target) = inner.target
+                    && !block_set.contains(&target)
+                {
+                    return Err(internal(if check_all_warps {
+                        "a warp leaves the statement list"
+                    } else {
+                        "a jump leaves the loop body"
+                    }));
+                }
+            }
+            _ if check_all_warps => {
                 if let Some(target) = borrowed.warp_target_or_end()
-                    && !blocks.contains(&target)
+                    && !block_set.contains(&target)
                 {
                     return Err(internal("a warp leaves the statement list"));
                 }
             }
+            _ => {}
         }
     }
 

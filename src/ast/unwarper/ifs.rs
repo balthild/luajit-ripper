@@ -29,18 +29,16 @@ pub fn unwarp_ifs<'a>(
     blocks: Vec<ArenaNode<'a>>,
     recovery: &RecoveryState,
 ) -> Result<Vec<ArenaNode<'a>>> {
-    unwarp_if_region(alloc, blocks, None, None, recovery)
+    unwarp_if_region(alloc, blocks, None, recovery)
 }
 
 /// Rebuilds the `if` statements of a region.
 ///
-/// `top_end` is the block that ends the part of the list being processed, and
-/// `topmost_end` the one that ends the whole outermost expression; branches
-/// that leave through either are what tells an `if` from a body.
+/// `topmost_end` is the block that ends the whole outermost expression; branches
+/// that leave through it are what tells an `if` from a body.
 fn unwarp_if_region<'a>(
     alloc: &'a Allocator,
     blocks: Vec<ArenaNode<'a>>,
-    _top_end: Option<ArenaNode<'a>>,
     topmost_end: Option<ArenaNode<'a>>,
     recovery: &RecoveryState,
 ) -> Result<Vec<ArenaNode<'a>>> {
@@ -264,24 +262,12 @@ fn unwarp_if_statement<'a>(
         (*then_body.last().expect("checked above"))
             .borrow_mut()
             .block_set_end(alloc, false);
-        let then_blocks = unwarp_if_region(
-            alloc,
-            then_body.clone(),
-            then_body.last().copied(),
-            Some(topmost_end),
-            recovery,
-        )?;
+        let then_blocks = unwarp_if_region(alloc, then_body, Some(topmost_end), recovery)?;
 
         (*else_body.last().expect("checked above"))
             .borrow_mut()
             .block_set_end(alloc, false);
-        let else_blocks = unwarp_if_region(
-            alloc,
-            else_body.clone(),
-            else_body.last().copied(),
-            Some(topmost_end),
-            recovery,
-        )?;
+        let else_blocks = unwarp_if_region(alloc, else_body, Some(topmost_end), recovery)?;
 
         // An empty `then` with a full `else` is written with the condition
         // inverted, unless the `else` is itself an `elseif` chain.
@@ -324,13 +310,7 @@ fn unwarp_if_statement<'a>(
         (*body.last().expect("checked above"))
             .borrow_mut()
             .block_set_end(alloc, false);
-        let then_blocks = unwarp_if_region(
-            alloc,
-            body.to_vec(),
-            body.last().copied(),
-            Some(topmost_end),
-            recovery,
-        )?;
+        let then_blocks = unwarp_if_region(alloc, body.to_vec(), Some(topmost_end), recovery)?;
 
         if let Node::If(inner) = &mut *if_node.borrow_mut() {
             inner.then_block = ArenaNode::new_statements(alloc, then_blocks);
@@ -478,20 +458,18 @@ fn remove_processed_blocks<'a>(
     boundaries: &[(usize, usize)],
 ) -> Vec<ArenaNode<'a>> {
     let mut remains: Vec<ArenaNode<'a>> = Vec::new();
-    let mut last_end_index: i64 = -1;
+    let mut next_from = 0usize;
 
-    for (start, end) in boundaries {
-        let up_to_index = if start == end { *start } else { start + 1 };
-        let from = (last_end_index + 1) as usize;
-        if from <= up_to_index && up_to_index <= blocks.len() {
-            remains.extend(blocks[from..up_to_index].iter().copied());
+    for &(start, end) in boundaries {
+        let up_to_index = if start == end { start } else { start + 1 };
+        if next_from <= up_to_index && up_to_index <= blocks.len() {
+            remains.extend(blocks[next_from..up_to_index].iter().copied());
         }
-        last_end_index = *end as i64;
+        next_from = end + 1;
     }
 
-    let from = (last_end_index + 1) as usize;
-    if from <= blocks.len() {
-        remains.extend(blocks[from..].iter().copied());
+    if next_from <= blocks.len() {
+        remains.extend(blocks[next_from..].iter().copied());
     }
 
     remains

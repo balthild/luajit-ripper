@@ -15,7 +15,7 @@ use std::cell::Cell;
 
 pub use expressions::unwarp_expressions;
 pub use ifs::unwarp_ifs;
-pub use loops::{fix_loops, unwarp_loops};
+pub use loops::{fix_loops, verify_no_loops};
 use oxc_allocator::{Allocator, ArenaVec};
 
 use super::ext::*;
@@ -136,10 +136,10 @@ pub fn unwarp<'a>(
     })?;
 
     recoverable(&state, &mut abandoned, || {
-        run_step(function, |blocks| unwarp_loops(alloc, blocks, false))
+        run_step(function, |blocks| verify_no_loops(blocks, false))
     })?;
     recoverable(&state, &mut abandoned, || {
-        run_step(function, |blocks| unwarp_loops(alloc, blocks, true))
+        run_step(function, |blocks| verify_no_loops(blocks, true))
     })?;
     recoverable(&state, &mut abandoned, || {
         run_step(function, |blocks| unwarp_ifs(alloc, blocks, &state))
@@ -151,8 +151,8 @@ pub fn unwarp<'a>(
     // From here on the tree has to be sound for the output to be usable, so a
     // failure is reported even when recovering: leaving blocks behind would
     // write bytecode structure into the source.
-    glue_flows(alloc, function)?;
-    trim_redundant_returns(alloc, function)?;
+    glue_flows(function)?;
+    trim_redundant_returns(function);
 
     // With everything rebuilt, the calls that pass their receiver as the first
     // argument can be written as method calls.
@@ -214,10 +214,59 @@ pub fn unwarp_chunk<'a>(
     functions.reverse();
 
     for function in functions {
-        unwarp(alloc, function, recovery)?;
+        // A pass that gives up on a region is handled inside `unwarp`, which
+        // opens the function with a call that raises. What reaches here is only
+        // a function whose tree could not be flattened at all, and that one has
+        // no recovered code left to keep.
+        if let Err(error) = unwarp(alloc, function, recovery) {
+            match recovery {
+                Recovery::Off => return Err(error),
+                Recovery::On => mark_function_failed(alloc, function),
+            }
+        }
     }
 
     Ok(())
+}
+
+/// Replaces the body of a function with a call that reports the failure.
+fn mark_function_failed<'a>(alloc: &'a Allocator, function: ArenaNode<'a>) {
+    let call = super::helpers::new_error_call(alloc, super::helpers::FAILED_MESSAGE);
+
+    // The function is marked as well as emptied: what it says is written out,
+    // so nothing that reads the source can tell it apart from a function that
+    // was decompiled. `has_recovery` is what tells a caller the chunk it just
+    // got back is only partly decompiled.
+    function.mark_failure();
+
+    if let Node::FunctionDefinition(inner) = &mut *function.borrow_mut() {
+        inner.statements.borrow_mut().list_set_contents([call]);
+    }
+}
+
+/// Tracks blocks that have been merged into or replaced by another block.
+#[derive(Default)]
+struct ReplacementMap<'a> {
+    entries: Vec<(ArenaNode<'a>, ArenaNode<'a>)>,
+}
+
+impl<'a> ReplacementMap<'a> {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn record(&mut self, from: ArenaNode<'a>, to: ArenaNode<'a>) {
+        self.entries.push((from, to));
+    }
+
+    fn resolve(&self, node: ArenaNode<'a>) -> ArenaNode<'a> {
+        for &(from, to) in &self.entries {
+            if from == node {
+                return to;
+            }
+        }
+        node
+    }
 }
 
 /// Applies a step to every statement list of a function and renumbers the
@@ -255,13 +304,11 @@ fn internal(message: &str) -> Error {
 /// unless `add_jumpback` says otherwise: a backward false branch is a loop, and
 /// retargeting it would change what the loop does.
 fn replace_targets<'a>(
-    alloc: &'a Allocator,
     blocks: &[ArenaNode<'a>],
     original: ArenaNode<'a>,
     replacement: ArenaNode<'a>,
     add_jumpback: bool,
 ) {
-    let _ = alloc;
     for block in blocks {
         let Some(warp) = block.block_warp() else {
             continue;
@@ -315,10 +362,7 @@ fn replace_targets<'a>(
 ///
 /// The answer is the furthest block any of them can reach before the chain of
 /// warps stops.
-fn find_branching_end<'a>(
-    blocks: &[ArenaNode<'a>],
-    topmost_end: Option<ArenaNode<'a>>,
-) -> Option<ArenaNode<'a>> {
+fn find_branching_end<'a>(blocks: &[ArenaNode<'a>]) -> Option<ArenaNode<'a>> {
     let mut end = *blocks.first()?;
 
     for block in blocks {
@@ -340,7 +384,6 @@ fn find_branching_end<'a>(
         }
     }
 
-    let _ = topmost_end;
     Some(end)
 }
 
@@ -382,10 +425,7 @@ impl<'a> ArenaNode<'a> {
 
             // A primitive that follows an ordinary assignment, as in
             // `a = nil; b = (false and x) or y`.
-            return !matches!(
-                self.block_warp().map(|warp| warp.borrow().kind()),
-                Some("conditional warp")
-            );
+            return !self.block_warp().is_conditional_warp();
         }
 
         false
@@ -401,13 +441,7 @@ fn extract_if_body<'a>(
     blocks: &[ArenaNode<'a>],
     topmost_end: Option<ArenaNode<'a>>,
 ) -> Option<(Vec<ArenaNode<'a>>, ArenaNode<'a>, usize)> {
-    let search = if start_index > 0 {
-        blocks[start_index..].to_vec()
-    } else {
-        blocks.to_vec()
-    };
-
-    let end = find_branching_end(&search, topmost_end)?;
+    let end = find_branching_end(&blocks[start_index..])?;
 
     let end_index = match blocks.iter().position(|item| *item == end) {
         Some(index) => index,
@@ -534,7 +568,7 @@ fn find_warps_to<'a>(blocks: &[ArenaNode<'a>], target: ArenaNode<'a>) -> Vec<Are
 }
 
 /// Concatenates the contents of every block along the fallthrough chain.
-pub fn glue_flows<'a>(_alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> {
+pub fn glue_flows(root: ArenaNode<'_>) -> Result<()> {
     for statements in root.own_statement_lists() {
         let blocks = statements.list_contents();
         let Some(last) = blocks.last().copied() else {
@@ -596,7 +630,7 @@ pub fn glue_flows<'a>(_alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> 
 /// Only the statements of a function are looked at: a `return` at the end of an
 /// `if` body is what leaves the function early, and dropping it would change
 /// what the code does.
-pub fn trim_redundant_returns<'a>(_alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> {
+pub fn trim_redundant_returns(root: ArenaNode<'_>) {
     for function in root.functions() {
         let statements = match &*function.borrow() {
             Node::FunctionDefinition(inner) => inner.statements,
@@ -620,5 +654,4 @@ pub fn trim_redundant_returns<'a>(_alloc: &'a Allocator, root: ArenaNode<'a>) ->
             statements.borrow_mut().list_pop();
         }
     }
-    Ok(())
 }
