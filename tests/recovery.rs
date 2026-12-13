@@ -152,3 +152,111 @@ fn a_cloned_graph_jumps_within_itself() {
         "the copy must jump to a copy, not into the original graph"
     );
 }
+
+#[test]
+fn deep_clone_copies_if_elseifs() {
+    let alloc = support::arena();
+    let condition = ArenaNode::new_primitive(alloc, PrimitiveKind::True);
+    let then_block = ArenaNode::new_statements(alloc, vec![assignment("a", 1)]);
+    let elseif_condition = ArenaNode::new_primitive(alloc, PrimitiveKind::False);
+    let elseif_then = ArenaNode::new_statements(alloc, vec![assignment("b", 2)]);
+    let elseif = ArenaNode::new_elseif(
+        alloc,
+        ElseIf {
+            expression: elseif_condition,
+            then_block: elseif_then,
+            meta: Meta::default(),
+        },
+    );
+    let else_block = ArenaNode::new_statements(alloc, Vec::new());
+
+    let if_node = ArenaNode::new_if(
+        alloc,
+        If {
+            expression: condition,
+            then_block,
+            elseifs: ArenaVec::from_iter_in([elseif], &alloc),
+            else_block,
+            meta: Meta::default(),
+        },
+    );
+
+    let copy = if_node.deep_clone(alloc);
+    let copied_elseif = match &*copy.borrow() {
+        Node::If(inner) => {
+            assert_eq!(inner.elseifs.len(), 1);
+            inner.elseifs[0]
+        }
+        other => panic!("expected an if node, got {}", other.kind()),
+    };
+
+    assert_ne!(copied_elseif, elseif, "the ElseIf branch itself is cloned");
+    match &*copied_elseif.borrow() {
+        Node::ElseIf(inner) => {
+            assert_ne!(inner.expression, elseif_condition);
+            assert_ne!(inner.then_block, elseif_then);
+        }
+        other => panic!("expected an elseif node, got {}", other.kind()),
+    }
+
+    copied_elseif.mark_error();
+    assert!(
+        !elseif.has_error(),
+        "mutating the clone leaves the original untouched"
+    );
+}
+
+#[test]
+fn deep_clone_preserves_external_warp_targets() {
+    let alloc = support::arena();
+    let inside = ArenaNode::new_block(alloc, Block::new(alloc, 0, 1, 1));
+    let outside = ArenaNode::new_block(alloc, Block::new(alloc, 1, 3, 3));
+    inside.borrow_mut().block_set_flow_to(alloc, outside);
+
+    let copy = inside.deep_clone(alloc);
+    let target = copy.block_warp().and_then(|warp| warp.warp_target_or_end());
+
+    assert_eq!(
+        target,
+        Some(outside),
+        "uncopied external warp targets must remain intact"
+    );
+}
+
+#[test]
+fn replace_child_replaces_if_elseif() {
+    let alloc = support::arena();
+    let old_elseif = ArenaNode::new_elseif(
+        alloc,
+        ElseIf {
+            expression: ArenaNode::new_primitive(alloc, PrimitiveKind::True),
+            then_block: ArenaNode::new_statements(alloc, Vec::new()),
+            meta: Meta::default(),
+        },
+    );
+    let new_elseif = ArenaNode::new_elseif(
+        alloc,
+        ElseIf {
+            expression: ArenaNode::new_primitive(alloc, PrimitiveKind::False),
+            then_block: ArenaNode::new_statements(alloc, Vec::new()),
+            meta: Meta::default(),
+        },
+    );
+
+    let if_node = ArenaNode::new_if(
+        alloc,
+        If {
+            expression: ArenaNode::new_primitive(alloc, PrimitiveKind::True),
+            then_block: ArenaNode::new_statements(alloc, Vec::new()),
+            elseifs: ArenaVec::from_iter_in([old_elseif], &alloc),
+            else_block: ArenaNode::new_statements(alloc, Vec::new()),
+            meta: Meta::default(),
+        },
+    );
+
+    assert!(if_node.borrow_mut().replace_child(old_elseif, new_elseif));
+    match &*if_node.borrow() {
+        Node::If(inner) => assert_eq!(&inner.elseifs[..], &[new_elseif]),
+        other => panic!("expected an if node, got {}", other.kind()),
+    }
+}

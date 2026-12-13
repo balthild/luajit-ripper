@@ -199,7 +199,11 @@ impl<'a> ArenaNode<'a> {
 /// names it, so the passes have no way to rewrite it either.
 fn remap_warp_targets<'a>(root: ArenaNode<'a>, copies: &HashMap<ArenaNode<'a>, ArenaNode<'a>>) {
     let remap = |slot: &mut Option<ArenaNode<'a>>| {
-        *slot = slot.and_then(|target| copies.get(&target).copied());
+        if let Some(target) = slot
+            && let Some(&mapped) = copies.get(target)
+        {
+            *target = mapped;
+        }
     };
 
     for node in root.iter_nodes() {
@@ -223,51 +227,37 @@ fn remap_warp_targets<'a>(root: ArenaNode<'a>, copies: &HashMap<ArenaNode<'a>, A
     }
 }
 
+fn clone_list<'a>(
+    alloc: &'a Allocator,
+    items: &ArenaVec<'a, ArenaNode<'a>>,
+    copies: &mut HashMap<ArenaNode<'a>, ArenaNode<'a>>,
+) -> ArenaVec<'a, ArenaNode<'a>> {
+    let mut out = ArenaVec::with_capacity_in(items.len(), &alloc);
+    for &item in items {
+        out.push(deep_clone_into(alloc, item, copies));
+    }
+    out
+}
+
 fn deep_clone_into<'a>(
     alloc: &'a Allocator,
     source: ArenaNode<'a>,
     copies: &mut HashMap<ArenaNode<'a>, ArenaNode<'a>>,
 ) -> ArenaNode<'a> {
-    if let Some(copy) = copies.get(&source) {
-        return *copy;
+    if let Some(&copy) = copies.get(&source) {
+        return copy;
     }
 
-    let shallow = clone_shallow(alloc, &source.borrow());
-    let copy = ArenaNode::new(alloc, shallow);
-    copies.insert(source, copy);
-
-    // Rewriting the children of the copy is what makes this a deep copy. Every
-    // occurrence is replaced, so that a child used twice stays shared instead
-    // of half of it pointing into the original graph.
-    let kids = copy.borrow().children();
-    for child in kids {
-        let cloned = deep_clone_into(alloc, child, copies);
-        if cloned == child {
-            continue;
-        }
-        while copy.borrow_mut().replace_child(child, cloned) {}
-    }
-
-    copy
-}
-
-/// Copies a node one level deep: the children are still the originals, which
-/// [`deep_clone_into`] replaces with copies afterwards.
-fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
-    let list = |nodes: &ArenaVec<'a, ArenaNode<'a>>| -> Vec<ArenaNode<'a>> {
-        nodes.iter().copied().collect()
-    };
-
-    match source {
-        Node::Statements(items) => Node::Statements(ArenaVec::from_iter_in(list(items), &alloc)),
-        Node::Expressions(items) => Node::Expressions(ArenaVec::from_iter_in(list(items), &alloc)),
-        Node::Variables(items) => Node::Variables(ArenaVec::from_iter_in(list(items), &alloc)),
-        Node::Identifiers(items) => Node::Identifiers(ArenaVec::from_iter_in(list(items), &alloc)),
-        Node::Records(items) => Node::Records(ArenaVec::from_iter_in(list(items), &alloc)),
+    let cloned = match &*source.borrow() {
+        Node::Statements(items) => Node::Statements(clone_list(alloc, items, copies)),
+        Node::Expressions(items) => Node::Expressions(clone_list(alloc, items, copies)),
+        Node::Variables(items) => Node::Variables(clone_list(alloc, items, copies)),
+        Node::Identifiers(items) => Node::Identifiers(clone_list(alloc, items, copies)),
+        Node::Records(items) => Node::Records(clone_list(alloc, items, copies)),
         Node::Assignment(inner) => Node::Assignment(ArenaBox::new_in(
             Assignment {
-                expressions: inner.expressions,
-                destinations: inner.destinations,
+                expressions: deep_clone_into(alloc, inner.expressions, copies),
+                destinations: deep_clone_into(alloc, inner.destinations, copies),
                 kind: inner.kind,
                 meta: inner.meta,
             },
@@ -275,73 +265,73 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
         )),
         Node::FunctionCall(inner) => Node::FunctionCall(ArenaBox::new_in(
             FunctionCall {
-                function: inner.function,
-                arguments: inner.arguments,
+                function: deep_clone_into(alloc, inner.function, copies),
+                arguments: deep_clone_into(alloc, inner.arguments, copies),
                 is_method: inner.is_method,
                 meta: inner.meta,
             },
             &alloc,
         )),
         Node::Return(inner) => Node::Return(Return {
-            returns: inner.returns,
+            returns: deep_clone_into(alloc, inner.returns, copies),
             meta: inner.meta,
         }),
         Node::If(inner) => Node::If(ArenaBox::new_in(
             If {
-                expression: inner.expression,
-                then_block: inner.then_block,
-                elseifs: ArenaVec::from_iter_in(list(&inner.elseifs), &alloc),
-                else_block: inner.else_block,
+                expression: deep_clone_into(alloc, inner.expression, copies),
+                then_block: deep_clone_into(alloc, inner.then_block, copies),
+                elseifs: clone_list(alloc, &inner.elseifs, copies),
+                else_block: deep_clone_into(alloc, inner.else_block, copies),
                 meta: inner.meta,
             },
             &alloc,
         )),
         Node::ElseIf(inner) => Node::ElseIf(ArenaBox::new_in(
             ElseIf {
-                expression: inner.expression,
-                then_block: inner.then_block,
+                expression: deep_clone_into(alloc, inner.expression, copies),
+                then_block: deep_clone_into(alloc, inner.then_block, copies),
                 meta: inner.meta,
             },
             &alloc,
         )),
         Node::While(inner) => Node::While(ArenaBox::new_in(
             While {
-                expression: inner.expression,
-                statements: inner.statements,
+                expression: deep_clone_into(alloc, inner.expression, copies),
+                statements: deep_clone_into(alloc, inner.statements, copies),
                 meta: inner.meta,
             },
             &alloc,
         )),
         Node::RepeatUntil(inner) => Node::RepeatUntil(ArenaBox::new_in(
             RepeatUntil {
-                expression: inner.expression,
-                statements: inner.statements,
+                expression: deep_clone_into(alloc, inner.expression, copies),
+                statements: deep_clone_into(alloc, inner.statements, copies),
                 meta: inner.meta,
             },
             &alloc,
         )),
         Node::NumericFor(inner) => Node::NumericFor(ArenaBox::new_in(
             NumericFor {
-                variable: inner.variable,
-                expressions: inner.expressions,
-                statements: inner.statements,
+                variable: deep_clone_into(alloc, inner.variable, copies),
+                expressions: deep_clone_into(alloc, inner.expressions, copies),
+                statements: deep_clone_into(alloc, inner.statements, copies),
                 meta: inner.meta,
             },
             &alloc,
         )),
         Node::IteratorFor(inner) => Node::IteratorFor(ArenaBox::new_in(
             IteratorFor {
-                identifiers: inner.identifiers,
-                expressions: inner.expressions,
-                statements: inner.statements,
+                identifiers: deep_clone_into(alloc, inner.identifiers, copies),
+                expressions: deep_clone_into(alloc, inner.expressions, copies),
+                statements: deep_clone_into(alloc, inner.statements, copies),
                 meta: inner.meta,
             },
             &alloc,
         )),
         Node::FunctionDefinition(inner) => Node::FunctionDefinition(ArenaBox::new_in(
             FunctionDefinition {
-                arguments: inner.arguments,
-                statements: inner.statements,
+                arguments: deep_clone_into(alloc, inner.arguments, copies),
+                statements: deep_clone_into(alloc, inner.statements, copies),
                 upvalues: ArenaVec::from_iter_in(inner.upvalues.iter().copied(), &alloc),
                 // Debug information belongs to the prototype, not to the node,
                 // so a copy shares it instead of duplicating it.
@@ -365,8 +355,8 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
         )),
         Node::TableElement(inner) => Node::TableElement(ArenaBox::new_in(
             TableElement {
-                table: inner.table,
-                key: inner.key,
+                table: deep_clone_into(alloc, inner.table, copies),
+                key: deep_clone_into(alloc, inner.key, copies),
                 meta: inner.meta,
             },
             &alloc,
@@ -381,8 +371,8 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
         Node::Primitive(inner) => Node::Primitive(*inner),
         Node::TableConstructor(inner) => Node::TableConstructor(ArenaBox::new_in(
             TableConstructor {
-                array: inner.array,
-                records: inner.records,
+                array: deep_clone_into(alloc, inner.array, copies),
+                records: deep_clone_into(alloc, inner.records, copies),
                 meta: inner.meta,
             },
             &alloc,
@@ -390,25 +380,25 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
         Node::BinaryOperator(inner) => Node::BinaryOperator(ArenaBox::new_in(
             BinaryOperator {
                 kind: inner.kind,
-                left: inner.left,
-                right: inner.right,
+                left: deep_clone_into(alloc, inner.left, copies),
+                right: deep_clone_into(alloc, inner.right, copies),
                 meta: inner.meta,
             },
             &alloc,
         )),
         Node::UnaryOperator(inner) => Node::UnaryOperator(UnaryOperator {
             kind: inner.kind,
-            operand: inner.operand,
+            operand: deep_clone_into(alloc, inner.operand, copies),
             meta: inner.meta,
         }),
         Node::ArrayRecord(inner) => Node::ArrayRecord(ArrayRecord {
-            value: inner.value,
+            value: deep_clone_into(alloc, inner.value, copies),
             meta: inner.meta,
         }),
         Node::TableRecord(inner) => Node::TableRecord(ArenaBox::new_in(
             TableRecord {
-                key: inner.key,
-                value: inner.value,
+                key: deep_clone_into(alloc, inner.key, copies),
+                value: deep_clone_into(alloc, inner.value, copies),
                 meta: inner.meta,
             },
             &alloc,
@@ -422,8 +412,8 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
                 warpins_count: inner.warpins_count,
                 is_loop: inner.is_loop,
                 uclo_closes: ArenaVec::from_iter_in(inner.uclo_closes.iter().copied(), &alloc),
-                contents: ArenaVec::from_iter_in(list(&inner.contents), &alloc),
-                warp: inner.warp,
+                contents: clone_list(alloc, &inner.contents, copies),
+                warp: inner.warp.map(|w| deep_clone_into(alloc, w, copies)),
                 meta: inner.meta,
             },
             &alloc,
@@ -439,7 +429,7 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
         )),
         Node::ConditionalWarp(inner) => Node::ConditionalWarp(ArenaBox::new_in(
             ConditionalWarp {
-                condition: inner.condition,
+                condition: inner.condition.map(|c| deep_clone_into(alloc, c, copies)),
                 true_target: inner.true_target,
                 false_target: inner.false_target,
                 slot: inner.slot,
@@ -449,8 +439,8 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
         )),
         Node::IteratorWarp(inner) => Node::IteratorWarp(ArenaBox::new_in(
             IteratorWarp {
-                variables: inner.variables,
-                controls: inner.controls,
+                variables: deep_clone_into(alloc, inner.variables, copies),
+                controls: deep_clone_into(alloc, inner.controls, copies),
                 body: inner.body,
                 way_out: inner.way_out,
                 meta: inner.meta,
@@ -459,8 +449,8 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
         )),
         Node::NumericLoopWarp(inner) => Node::NumericLoopWarp(ArenaBox::new_in(
             NumericLoopWarp {
-                index: inner.index,
-                controls: inner.controls,
+                index: deep_clone_into(alloc, inner.index, copies),
+                controls: deep_clone_into(alloc, inner.controls, copies),
                 body: inner.body,
                 way_out: inner.way_out,
                 meta: inner.meta,
@@ -478,7 +468,11 @@ fn clone_shallow<'a>(alloc: &'a Allocator, source: &Node<'a>) -> Node<'a> {
         Node::Break => Node::Break,
         Node::Vararg => Node::Vararg,
         Node::MulTres => Node::MulTres,
-    }
+    };
+
+    let copy = ArenaNode::new(alloc, cloned);
+    copies.insert(source, copy);
+    copy
 }
 
 // MARK: lookups
@@ -543,16 +537,10 @@ impl<'a> Node<'a> {
             }
             Node::Return(inner) => replace_slot(&mut inner.returns, old, new),
             Node::If(inner) => {
-                if replace_slot(&mut inner.expression, old, new)
+                replace_slot(&mut inner.expression, old, new)
                     || replace_slot(&mut inner.then_block, old, new)
+                    || replace_in_list(&mut inner.elseifs, old, new)
                     || replace_slot(&mut inner.else_block, old, new)
-                {
-                    return true;
-                }
-                inner
-                    .elseifs
-                    .iter_mut()
-                    .any(|branch| branch.borrow_mut().replace_child(old, new))
             }
             Node::ElseIf(inner) => {
                 replace_slot(&mut inner.expression, old, new)
