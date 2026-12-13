@@ -17,11 +17,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
-use luajit_ripper::Options;
+use luajit_ripper::{Decompiled, Options};
 
 use crate::cli::outcome::{Done, Outcome, Written};
 use crate::cli::output::{self, Tree};
-use crate::cli::paths::{Job, Sink};
+use crate::cli::paths::{self, Job, Sink};
 use crate::cli::progress::Progress;
 use crate::cli::summary::Summary;
 use crate::cli::{DumpError, Error, dump, walk};
@@ -54,16 +54,13 @@ fn to_stdout(input: &Path, options: &Options) -> Result<Summary, Error> {
 fn to_file(input: &Path, options: &Options, path: &Path) -> Result<Summary, Error> {
     let decompiled = decompile_single(input, options)?;
 
-    fs::write(path, &decompiled.source).map_err(|source| Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    fs::write(path, &decompiled.source).map_err(|source| paths::io_error(path, source))?;
 
     Ok(Summary::one())
 }
 
 /// Decompiles the one dump of a single file run.
-fn decompile_single(input: &Path, options: &Options) -> Result<dump::Decompiled, Error> {
+fn decompile_single(input: &Path, options: &Options) -> Result<Decompiled, Error> {
     dump::decompile(input, options).map_err(|cause| Error::Failed {
         path: input.to_path_buf(),
         cause,
@@ -86,7 +83,7 @@ fn to_tree(input: &Path, options: &Options, tree: &Tree, threads: usize) -> Resu
     let outcomes = batch.decompile_all(threads, &mut progress)?;
     progress.finish().map_err(Error::Stderr)?;
 
-    let mut summary = Summary::of(files.len(), &outcomes, tree.layout.module_structure);
+    let mut summary = Summary::of(&outcomes, tree.layout.module_structure);
 
     // Deleting is the last thing a run does, and it is done once the run is
     // over: with `--module-structure` the path an output went to comes from the
@@ -232,19 +229,16 @@ impl Batch<'_> {
         }
 
         let decompiled = dump::decompile(file, self.options)?;
-        let target = tree.target(self.input, file, decompiled.name.as_deref());
+        let target = tree.target(self.input, file, decompiled.chunk_name.as_deref());
         tree.prepare(&target.path)?;
-        fs::write(&target.path, &decompiled.source)
-            .map_err(|source| DumpError::write(&target.path, source))?;
-        // The source is written after the dump was read, so on its own it would
-        // say it is newer than the dump it came from and never be left alone
-        // again. Carrying the dump's time over is what lets the next run tell
-        // that the two still belong together; see `output::stamp`. Only an
-        // incremental run does it, so a plain run leaves the times it always
-        // used to.
-        if tree.layout.incremental {
-            output::stamp(&target.path, file)?;
-        }
+        // Carrying the dump's modification time over when incremental lets the
+        // next run tell that the two still belong together; see
+        // `output::write_source`.
+        output::write_source(
+            &target.path,
+            &decompiled.source,
+            tree.layout.incremental.then_some(file),
+        )?;
 
         let shown = output::below(&tree.root, &target.path);
         let written = Written {

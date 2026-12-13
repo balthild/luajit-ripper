@@ -15,7 +15,7 @@ fn main() -> ExitCode {
 
     let options = match cli.options() {
         Ok(options) => options,
-        Err(message) => return fail(&message),
+        Err(error) => return fail(&error.to_string()),
     };
 
     let job = match cli.job() {

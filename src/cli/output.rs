@@ -4,7 +4,8 @@
 //! Both questions are answered from the same place for a write and for a skip,
 //! so the two cannot disagree about where a source belongs.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use crate::cli::DumpError;
@@ -138,7 +139,7 @@ pub fn below(root: &Path, path: &Path) -> String {
 /// timestamp of the edit, and a dump compiled again carries the timestamp of the
 /// compile, so both are out of date — but so is a source rebuilt an hour later
 /// that happens to be newer. Only the same moment means the source is the one
-/// this dump produced, which is why [`stamp`] puts that moment there.
+/// this dump produced, which is why [`write_source`] puts that moment there.
 ///
 /// Anything that cannot be looked at, and anything that is not a plain file,
 /// counts as out of date, so that the run does the work and says whatever is
@@ -161,25 +162,33 @@ pub fn unchanged(source: &Path, dump: &Path) -> bool {
         .is_some_and(|(source, dump)| source == dump)
 }
 
-/// Gives a source the modification time of the dump it was written from.
+/// Writes decompiled source to `target` and optionally stamps it with `dump`'s
+/// modification time.
 ///
-/// Without this, [`unchanged`] could never be true: a source is written after
+/// Without stamping, [`unchanged`] could never be true: a source is written after
 /// the dump it came from is read, so its own timestamp is always later than the
 /// dump's, and an equality test would say "out of date" for a source that the
-/// run has just produced. Copying the time over is what makes the timestamp mean
-/// which dump the source belongs to rather than when it happened to be written.
-/// A source touched by hand gets a newer time of its own, so it is out of date
-/// as well, which is what makes it worth writing again.
-pub fn stamp(source: &Path, dump: &Path) -> Result<(), DumpError> {
-    let time = fs::metadata(dump)
-        .and_then(|metadata| metadata.modified())
-        .map_err(|error| DumpError::write(dump, error))?;
+/// run has just produced. Copying the time over on the already-open write handle
+/// makes the timestamp mean which dump the source belongs to rather than when it
+/// happened to be written, while avoiding a second open. A source touched by hand
+/// gets a newer time of its own, so it is out of date as well, which is what
+/// makes it worth writing again.
+pub fn write_source(
+    target: &Path,
+    source: &str,
+    stamp_from: Option<&Path>,
+) -> Result<(), DumpError> {
+    let mut file = File::create(target).map_err(|error| DumpError::write(target, error))?;
+    file.write_all(source.as_bytes())
+        .map_err(|error| DumpError::write(target, error))?;
 
-    // The file is opened for writing because not every platform lets the times
-    // of a handle that only reads be changed.
-    fs::OpenOptions::new()
-        .write(true)
-        .open(source)
-        .and_then(|file| file.set_modified(time))
-        .map_err(|error| DumpError::write(source, error))
+    if let Some(dump) = stamp_from {
+        let time = fs::metadata(dump)
+            .and_then(|metadata| metadata.modified())
+            .map_err(|error| DumpError::write(dump, error))?;
+        file.set_modified(time)
+            .map_err(|error| DumpError::write(target, error))?;
+    }
+
+    Ok(())
 }

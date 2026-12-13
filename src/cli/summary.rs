@@ -40,8 +40,6 @@ pub struct Summary {
     /// A run with a failure does not know the whole set of outputs it produced,
     /// so it deletes nothing and says so rather than guessing.
     delete_skipped: bool,
-    /// Output paths that were written more than once.
-    collisions: usize,
     /// Failures, counted by reason.
     failures: BTreeMap<String, usize>,
     /// Dumps that failed, in input order.
@@ -68,12 +66,9 @@ impl Summary {
     }
 
     /// Collects the outcomes of a tree run, in input order.
-    ///
-    /// `total` is how many dumps the input held, which is not the number of
-    /// outcomes when a dump said nothing about itself.
-    pub fn of(total: usize, outcomes: &[Outcome], module_structure: bool) -> Summary {
+    pub fn of(outcomes: &[Outcome], module_structure: bool) -> Summary {
         let mut summary = Summary {
-            total,
+            total: outcomes.len(),
             ..Default::default()
         };
 
@@ -97,7 +92,6 @@ impl Summary {
                             .push((outcome.input.clone(), written.target.clone()));
                     }
                     if !seen.insert(&written.target) {
-                        summary.collisions += 1;
                         summary.collided.push(written.target.clone());
                     }
                 }
@@ -126,35 +120,38 @@ impl Summary {
 
     /// Writes the report to stderr.
     pub fn report(&self) -> io::Result<()> {
-        let mut err = io::stderr().lock();
+        self.report_to(io::stderr().lock())
+    }
 
+    /// Formats and writes the report to `out`.
+    pub fn report_to(&self, mut out: impl Write) -> io::Result<()> {
         for (input, reason) in &self.failed {
-            writeln!(err, "{}: {reason}", input.display())?;
+            writeln!(out, "{}: {reason}", input.display())?;
         }
         for (input, target) in &self.fell_back {
             writeln!(
-                err,
+                out,
                 "{}: no usable module path in the dump, wrote {}",
                 input.display(),
                 target.display()
             )?;
         }
         for target in &self.collided {
-            writeln!(err, "{}: written more than once", target.display())?;
+            writeln!(out, "{}: written more than once", target.display())?;
         }
 
-        if self.collisions > 0 {
+        if !self.collided.is_empty() {
             writeln!(
-                err,
+                out,
                 "{} output paths were written more than once",
-                self.collisions
+                self.collided.len()
             )?;
         }
 
         let mut reasons: Vec<(&String, &usize)> = self.failures.iter().collect();
         reasons.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
         for (reason, count) in reasons.iter().take(20) {
-            writeln!(err, "{count:7}  {reason}")?;
+            writeln!(out, "{count:7}  {reason}")?;
         }
 
         // What `--delete` did is said in one line, and only when there is
@@ -164,11 +161,11 @@ impl Summary {
         // not counted or mentioned.
         if self.delete_skipped {
             writeln!(
-                err,
+                out,
                 "nothing deleted: a dump failed, so this run's outputs are not known"
             )?;
         } else if self.deleted > 0 {
-            writeln!(err, "{} deleted", self.deleted)?;
+            writeln!(out, "{} deleted", self.deleted)?;
         }
 
         // The last line accounts for every dump, so that however much detail
@@ -184,7 +181,7 @@ impl Summary {
             String::new()
         };
         writeln!(
-            err,
+            out,
             "{} files processed: {} successful, {} partial, {} failed{skipped}",
             self.total,
             self.written - self.partial,
@@ -192,7 +189,7 @@ impl Summary {
             self.failed.len(),
         )?;
 
-        err.flush()
+        out.flush()
     }
 }
 
@@ -232,8 +229,8 @@ mod tests {
             outcome("a.ljbc", Some("x.lua")),
             outcome("b.ljbc", Some("x.lua")),
         ];
-        let summary = Summary::of(2, &outcomes, true);
-        assert_eq!(summary.collisions, 1);
+        let summary = Summary::of(&outcomes, true);
+        assert_eq!(summary.collided.len(), 1);
         assert_eq!(summary.written, 2);
         assert!(summary.ok());
     }
@@ -241,7 +238,7 @@ mod tests {
     #[test]
     fn a_failure_keeps_a_run_from_being_ok() {
         let outcomes = [outcome("a.ljbc", None)];
-        let summary = Summary::of(1, &outcomes, true);
+        let summary = Summary::of(&outcomes, true);
         assert!(!summary.ok());
         assert_eq!(summary.written, 0);
         assert_eq!(summary.failures.get("boom"), Some(&1));
@@ -255,7 +252,7 @@ mod tests {
         }
         let outcomes = [outcome("whole.ljbc", Some("whole.lua")), partial];
 
-        let summary = Summary::of(2, &outcomes, false);
+        let summary = Summary::of(&outcomes, false);
         // A chunk that came out in part was still written, so it is counted in
         // both numbers; which of the two it lands in is what the run says about
         // the source it wrote.
@@ -275,12 +272,50 @@ mod tests {
             skipped("left.ljbc", "done.lua"),
         ];
 
-        let summary = Summary::of(2, &outcomes, false);
+        let summary = Summary::of(&outcomes, false);
         assert_eq!(summary.total, 2);
         assert_eq!(summary.written, 1);
         assert_eq!(summary.skipped, 1);
-        assert_eq!(summary.collisions, 0);
+        assert_eq!(summary.collided.len(), 0);
         assert_eq!(summary.failed.len(), 0);
         assert!(summary.ok());
+    }
+
+    #[test]
+    fn report_to_formats_summary_lines() {
+        let mut partial = outcome("part.ljbc", Some("part.lua"));
+        if let Done::Written(written) = &mut partial.result {
+            written.recovered = true;
+        }
+        let outcomes = [
+            outcome("a.ljbc", Some("a.lua")),
+            outcome("dup.ljbc", Some("a.lua")),
+            partial,
+            skipped("skip.ljbc", "skip.lua"),
+        ];
+        let mut summary = Summary::of(&outcomes, true);
+        summary.deleted(3);
+
+        let mut buf = Vec::new();
+        summary.report_to(&mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("a.ljbc: no usable module path in the dump, wrote a.lua\n"));
+        assert!(text.contains("a.lua: written more than once\n"));
+        assert!(text.contains("1 output paths were written more than once\n"));
+        assert!(text.contains("3 deleted\n"));
+        assert!(text.contains("4 files processed: 2 successful, 1 partial, 0 failed, 1 skipped\n"));
+
+        let fail_outcomes = [outcome("bad.ljbc", None)];
+        let mut fail_summary = Summary::of(&fail_outcomes, false);
+        fail_summary.delete_held_back();
+        let mut buf = Vec::new();
+        fail_summary.report_to(&mut buf).unwrap();
+        let text = String::from_utf8(buf).unwrap();
+        assert!(text.contains("bad.ljbc: boom\n"));
+        assert!(text.contains("      1  boom\n"));
+        assert!(
+            text.contains("nothing deleted: a dump failed, so this run's outputs are not known\n")
+        );
+        assert!(text.contains("1 files processed: 0 successful, 0 partial, 1 failed\n"));
     }
 }

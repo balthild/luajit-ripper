@@ -11,7 +11,7 @@ use walkdir::WalkDir;
 
 use crate::cli::Error;
 use crate::cli::path::PathExt;
-use crate::cli::paths::{DUMP_EXTENSION, SOURCE_EXTENSION};
+use crate::cli::paths::{self, DUMP_EXTENSION, SOURCE_EXTENSION};
 
 // MARK: input
 
@@ -83,10 +83,8 @@ pub fn prune(root: &Path, keep: &HashSet<PathBuf>) -> Result<usize, Error> {
             && entry.path().has_extension(SOURCE_EXTENSION)
             && !keep.contains(entry.path())
         {
-            fs::remove_file(entry.path()).map_err(|source| Error::Io {
-                path: entry.path().to_path_buf(),
-                source,
-            })?;
+            fs::remove_file(entry.path())
+                .map_err(|source| paths::io_error(entry.path(), source))?;
             deleted += 1;
         }
     }

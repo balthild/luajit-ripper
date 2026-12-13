@@ -95,11 +95,13 @@ impl Cli {
     }
 
     /// The decompiler options the command line asks for.
-    pub fn options(&self) -> Result<Options, String> {
+    pub fn options(&self) -> Result<Options, Error> {
         let indent = match (self.indent, self.indent_width) {
             (IndentStyle::Tabs, None) => Indent::Tabs,
             (IndentStyle::Tabs, Some(_)) => {
-                return Err(String::from("--indent-width needs --indent spaces"));
+                return Err(Error::Layout(String::from(
+                    "--indent-width needs --indent spaces",
+                )));
             }
             (IndentStyle::Spaces, width) => Indent::Spaces(width.unwrap_or(4)),
         };
