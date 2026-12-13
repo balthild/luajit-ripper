@@ -39,17 +39,13 @@ pub enum Indent {
 }
 
 impl Indent {
-    /// The text one level of indentation is made of.
-    pub(crate) fn as_str(self) -> &'static str {
+    /// Appends `levels` levels of indentation to `out`.
+    fn push_to(self, out: &mut String, levels: usize) {
         match self {
-            Indent::Tabs => "\t",
-            // Only the common widths get their own string; anything else falls
-            // back to four spaces, which is the usual choice for Lua sources.
-            Indent::Spaces(1) => " ",
-            Indent::Spaces(2) => "  ",
-            Indent::Spaces(3) => "   ",
-            Indent::Spaces(8) => "        ",
-            Indent::Spaces(_) => "    ",
+            Indent::Tabs => out.extend(std::iter::repeat_n('\t', levels)),
+            Indent::Spaces(width) => {
+                out.extend(std::iter::repeat_n(' ', levels * usize::from(width)));
+            }
         }
     }
 }
@@ -717,12 +713,6 @@ impl<'a, 'c> Writer<'a, 'c> {
     }
 
     fn visit_numeric_for(&mut self, inner: &NumericFor<'a>) {
-        self.start_statement(Statement::NumericFor);
-        self.write("for ");
-        self.visit_node(inner.variable);
-        self.write(" = ");
-        self.skip(inner.expressions);
-
         // The step is left out when it is one.
         let exprs_borrowed = inner.expressions.borrow();
         let mut expressions = exprs_borrowed.list().map(|items| &items[..]).unwrap_or(&[]);
@@ -734,8 +724,15 @@ impl<'a, 'c> Writer<'a, 'c> {
         }
 
         if expressions.is_empty() {
+            self.skip(inner.expressions);
             return;
         }
+
+        self.start_statement(Statement::NumericFor);
+        self.write("for ");
+        self.visit_node(inner.variable);
+        self.write(" = ");
+        self.skip(inner.expressions);
         self.visit_comma_separated_list(expressions);
 
         self.write(" do");
@@ -1174,27 +1171,7 @@ trait WriterNodeExt<'a>: AsNode<'a> + Sized {
         match &*node {
             Node::Identifier(_) => true,
             Node::TableElement(element) => {
-                let Node::Constant(key) = &*element.key.borrow() else {
-                    return false;
-                };
-                let ConstantValue::String(name) = &key.value else {
-                    return false;
-                };
-                let name = decode_string(name);
-
-                match name.chars().next() {
-                    None => return false,
-                    Some(first) if first.is_ascii_digit() => return false,
-                    Some(_) => {}
-                }
-                if !name
-                    .chars()
-                    .all(|character| character.is_alphanumeric() || character == '_')
-                {
-                    return false;
-                }
-
-                element.table.is_acceptable_function_destination()
+                element.key.is_valid_name() && element.table.is_acceptable_function_destination()
             }
             _ => false,
         }
@@ -1242,13 +1219,13 @@ impl<'a, T: AsNode<'a>> WriterNodeExt<'a> for T {}
 
 /// Whether a string can be written as a Lua name.
 fn is_valid_identifier(name: &str) -> bool {
-    let mut characters = name.chars();
-    match characters.next() {
-        Some(first) if first.is_alphabetic() || first == '_' => {}
+    let mut bytes = name.bytes();
+    match bytes.next() {
+        Some(first) if first.is_ascii_alphabetic() || first == b'_' => {}
         _ => return false,
     }
 
-    characters.all(|character| character.is_alphanumeric() || character == '_')
+    bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 const RESERVED_WORDS: [&str; 21] = [
@@ -1429,9 +1406,7 @@ fn process_queue(queue: &[Command<'_>], options: &Options) -> String {
             Command::EndBlock => indent = indent.saturating_sub(1),
             Command::Write(text) => {
                 if line_broken {
-                    for _ in 0..indent {
-                        out.push_str(options.indent.as_str());
-                    }
+                    options.indent.push_to(&mut out, indent);
                     line_broken = false;
                 }
                 out.push_str(text);
@@ -1603,5 +1578,285 @@ mod tests {
         assert_eq!(long_string_level("ends with ]="), 0);
         assert_eq!(long_string_level("a]=] and ]"), 2);
         assert_eq!(long_string_level("contains ]], ]=] and ends with ]=="), 3);
+    }
+
+    fn named_local<'a>(alloc: &'a Allocator, name: &'a str, slot: u32) -> ArenaNode<'a> {
+        let node = ArenaNode::new_identifier(
+            alloc,
+            Identifier::new(alloc, IdentifierKind::Local, slot, Meta::default()),
+        );
+        if let Node::Identifier(inner) = &mut *node.borrow_mut() {
+            inner.name = Some(name);
+        }
+        node
+    }
+
+    fn string_const<'a>(alloc: &'a Allocator, text: &[u8]) -> ArenaNode<'a> {
+        ArenaNode::new_constant(
+            alloc,
+            Constant {
+                value: ConstantValue::String(alloc.alloc_slice_copy(text)),
+                meta: Meta::default(),
+            },
+        )
+    }
+
+    fn simple_assignment<'a>(alloc: &'a Allocator, name: &'a str, val: i32) -> ArenaNode<'a> {
+        let dst = named_local(alloc, name, 0);
+        let src = ArenaNode::new_constant(
+            alloc,
+            Constant {
+                value: ConstantValue::Integer(val),
+                meta: Meta::default(),
+            },
+        );
+        ArenaNode::new_assignment(
+            alloc,
+            Assignment {
+                expressions: ArenaNode::new_expressions(alloc, [src]),
+                destinations: ArenaNode::new_variables(alloc, [dst]),
+                kind: AssignmentKind::Normal,
+                meta: Meta::default(),
+            },
+        )
+    }
+
+    #[test]
+    fn indent_spaces_honors_arbitrary_widths() {
+        let arena = Allocator::default();
+        let alloc = &arena;
+
+        let body_stmt = simple_assignment(alloc, "x", 1);
+        let while_node = ArenaNode::new_while(
+            alloc,
+            While {
+                expression: ArenaNode::new_primitive(alloc, PrimitiveKind::True),
+                statements: ArenaNode::new_statements(alloc, [body_stmt]),
+                meta: Meta::default(),
+            },
+        );
+        let root = ArenaNode::new_function_definition(
+            alloc,
+            FunctionDefinition {
+                arguments: ArenaNode::new_identifiers(alloc, Vec::new()),
+                statements: ArenaNode::new_statements(alloc, [while_node]),
+                upvalues: ArenaVec::new_in(&alloc),
+                debug: alloc.alloc(crate::bytecode::DebugInfo::new_in(alloc)),
+                instruction_count: 0,
+                meta: Meta::default(),
+            },
+        );
+
+        let check = |indent: Indent, expected_line: &str| {
+            let options = Options {
+                indent,
+                ..Default::default()
+            };
+            let rendered = write_function(root, &options).expect("render");
+            assert_eq!(rendered, format!("while true do\n{expected_line}\nend\n"));
+        };
+
+        check(Indent::Spaces(0), "x = 1");
+        check(Indent::Spaces(2), "  x = 1");
+        check(Indent::Spaces(5), "     x = 1");
+        check(Indent::Spaces(6), "      x = 1");
+        check(Indent::Tabs, "\tx = 1");
+    }
+
+    #[test]
+    fn numeric_for_with_empty_expressions_does_not_corrupt_following_statements() {
+        let arena = Allocator::default();
+        let alloc = &arena;
+
+        let empty_for = ArenaNode::new_numeric_for(
+            alloc,
+            NumericFor {
+                variable: named_local(alloc, "i", 0),
+                expressions: ArenaNode::new_expressions(alloc, Vec::new()),
+                statements: ArenaNode::new_statements(alloc, Vec::new()),
+                meta: Meta::default(),
+            },
+        );
+        let after = simple_assignment(alloc, "a", 1);
+        let root = ArenaNode::new_function_definition(
+            alloc,
+            FunctionDefinition {
+                arguments: ArenaNode::new_identifiers(alloc, Vec::new()),
+                statements: ArenaNode::new_statements(alloc, [empty_for, after]),
+                upvalues: ArenaVec::new_in(&alloc),
+                debug: alloc.alloc(crate::bytecode::DebugInfo::new_in(alloc)),
+                instruction_count: 0,
+                meta: Meta::default(),
+            },
+        );
+
+        let rendered = write_function(root, &Options::default()).expect("render");
+        assert_eq!(rendered, "a = 1\n");
+    }
+
+    #[test]
+    fn function_definition_sugar_rejects_reserved_word_and_non_ascii_keys() {
+        let arena = Allocator::default();
+        let alloc = &arena;
+
+        let make_sugar_assign = |key_bytes: &[u8]| {
+            let table = named_local(alloc, "t", 0);
+            let key = string_const(alloc, key_bytes);
+            let dst = ArenaNode::new_table_element(
+                alloc,
+                TableElement {
+                    table,
+                    key,
+                    meta: Meta::default(),
+                },
+            );
+            let func = ArenaNode::new_function_definition(
+                alloc,
+                FunctionDefinition {
+                    arguments: ArenaNode::new_identifiers(alloc, Vec::new()),
+                    statements: ArenaNode::new_statements(alloc, Vec::new()),
+                    upvalues: ArenaVec::new_in(&alloc),
+                    debug: alloc.alloc(crate::bytecode::DebugInfo::new_in(alloc)),
+                    instruction_count: 0,
+                    meta: Meta::default(),
+                },
+            );
+            ArenaNode::new_assignment(
+                alloc,
+                Assignment {
+                    expressions: ArenaNode::new_expressions(alloc, [func]),
+                    destinations: ArenaNode::new_variables(alloc, [dst]),
+                    kind: AssignmentKind::Normal,
+                    meta: Meta::default(),
+                },
+            )
+        };
+
+        let reserved_assign = make_sugar_assign(b"end");
+        let non_ascii_assign = make_sugar_assign("变量".as_bytes());
+        let valid_assign = make_sugar_assign(b"ok_1");
+
+        let root = ArenaNode::new_function_definition(
+            alloc,
+            FunctionDefinition {
+                arguments: ArenaNode::new_identifiers(alloc, Vec::new()),
+                statements: ArenaNode::new_statements(
+                    alloc,
+                    [reserved_assign, non_ascii_assign, valid_assign],
+                ),
+                upvalues: ArenaVec::new_in(&alloc),
+                debug: alloc.alloc(crate::bytecode::DebugInfo::new_in(alloc)),
+                instruction_count: 0,
+                meta: Meta::default(),
+            },
+        );
+
+        let options = Options {
+            function_definition_sugar: true,
+            ..Default::default()
+        };
+        let rendered = write_function(root, &options).expect("render");
+        assert!(rendered.contains("t[\"end\"] = function ()"), "{rendered}");
+        assert!(rendered.contains("t[\"变量\"] = function ()"), "{rendered}");
+        assert!(rendered.contains("function t.ok_1()"), "{rendered}");
+    }
+
+    #[test]
+    fn table_keys_require_ascii_identifiers() {
+        assert!(is_valid_identifier("foo_1"));
+        assert!(is_valid_identifier("_bar"));
+        assert!(!is_valid_identifier(""));
+        assert!(!is_valid_identifier("1abc"));
+        assert!(!is_valid_identifier("变量"));
+        assert!(!is_valid_identifier("café"));
+
+        let arena = Allocator::default();
+        let alloc = &arena;
+        let record_for = |key_bytes: &[u8]| {
+            ArenaNode::new_table_record(
+                alloc,
+                TableRecord {
+                    key: string_const(alloc, key_bytes),
+                    value: ArenaNode::new_constant(
+                        alloc,
+                        Constant {
+                            value: ConstantValue::Integer(1),
+                            meta: Meta::default(),
+                        },
+                    ),
+                    meta: Meta::default(),
+                },
+            )
+        };
+
+        let table = ArenaNode::new_table_constructor(
+            alloc,
+            TableConstructor {
+                array: ArenaNode::new_records(alloc, Vec::new()),
+                records: ArenaNode::new_records(
+                    alloc,
+                    [
+                        record_for(b"ok"),
+                        record_for(b"end"),
+                        record_for(b"1x"),
+                        record_for("键".as_bytes()),
+                    ],
+                ),
+                meta: Meta::default(),
+            },
+        );
+        let dst = named_local(alloc, "t", 0);
+        let assign = ArenaNode::new_assignment(
+            alloc,
+            Assignment {
+                expressions: ArenaNode::new_expressions(alloc, [table]),
+                destinations: ArenaNode::new_variables(alloc, [dst]),
+                kind: AssignmentKind::LocalDefinition,
+                meta: Meta::default(),
+            },
+        );
+        let root = ArenaNode::new_function_definition(
+            alloc,
+            FunctionDefinition {
+                arguments: ArenaNode::new_identifiers(alloc, Vec::new()),
+                statements: ArenaNode::new_statements(alloc, [assign]),
+                upvalues: ArenaVec::new_in(&alloc),
+                debug: alloc.alloc(crate::bytecode::DebugInfo::new_in(alloc)),
+                instruction_count: 0,
+                meta: Meta::default(),
+            },
+        );
+
+        let rendered = write_function(root, &Options::default()).expect("render");
+        assert!(rendered.contains("ok = 1"), "{rendered}");
+        assert!(rendered.contains("[\"end\"] = 1"), "{rendered}");
+        assert!(rendered.contains("[\"1x\"] = 1"), "{rendered}");
+        assert!(rendered.contains("[\"键\"] = 1"), "{rendered}");
+    }
+
+    #[test]
+    fn new_error_call_uses_expressions_for_arguments() {
+        let arena = Allocator::default();
+        let alloc = &arena;
+        let call = crate::ast::helpers::new_error_call(alloc, crate::ast::helpers::FAILED_MESSAGE);
+
+        match &*call.borrow() {
+            Node::FunctionCall(inner) => assert!(inner.arguments.is_expressions()),
+            other => panic!("expected call node, got {}", other.kind()),
+        }
+
+        let root = ArenaNode::new_function_definition(
+            alloc,
+            FunctionDefinition {
+                arguments: ArenaNode::new_identifiers(alloc, Vec::new()),
+                statements: ArenaNode::new_statements(alloc, [call]),
+                upvalues: ArenaVec::new_in(&alloc),
+                debug: alloc.alloc(crate::bytecode::DebugInfo::new_in(alloc)),
+                instruction_count: 0,
+                meta: Meta::default(),
+            },
+        );
+        let rendered = write_function(root, &Options::default()).expect("render");
+        assert_eq!(rendered, "error(\"Decompilation failed\")\n");
     }
 }

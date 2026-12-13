@@ -258,7 +258,7 @@ pub fn new_error_call<'a>(alloc: &'a Allocator, message: &[u8]) -> ArenaNode<'a>
         alloc,
         FunctionCall {
             function: error_name,
-            arguments: ArenaNode::new_statements(alloc, [message]),
+            arguments: ArenaNode::new_expressions(alloc, [message]),
             is_method: false,
             meta: Meta::default(),
         },
