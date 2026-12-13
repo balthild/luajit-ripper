@@ -45,7 +45,7 @@ fn unwarp_if_region<'a>(
     let mut boundaries: Vec<(usize, usize)> = Vec::new();
 
     let mut start_index = 0usize;
-    while start_index < blocks.len() - 1 {
+    while start_index + 1 < blocks.len() {
         let start = blocks[start_index];
         let mut abort_loop = false;
 
@@ -473,4 +473,26 @@ fn remove_processed_blocks<'a>(
     }
 
     remains
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::unwarper::expressions::unwarp_expressions;
+
+    #[test]
+    fn empty_block_list_does_not_underflow() {
+        let alloc = Allocator::default();
+        let recovery = RecoveryState::new(Recovery::Off);
+        assert!(
+            unwarp_ifs(&alloc, Vec::new(), &recovery)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            unwarp_expressions(&alloc, Vec::new(), &recovery)
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

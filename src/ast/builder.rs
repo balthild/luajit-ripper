@@ -16,7 +16,7 @@ use oxc_allocator::{Allocator, ArenaVec};
 use super::ext::*;
 use super::nodes::*;
 use crate::bytecode::constants::NumConst;
-use crate::bytecode::debuginfo::VariableInfo;
+use crate::bytecode::debuginfo::{DebugInfo, VariableInfo};
 use crate::bytecode::opcodes::{Mode, Opcode};
 use crate::bytecode::{Chunk, Const, ConstKey, Ins, Prototype, SLOT_TRUE};
 use crate::error::{Error, Result};
@@ -72,6 +72,7 @@ struct Builder<'a> {
     line_map: Vec<u32>,
     /// Local variable info; mutated by the repair passes.
     variables: Vec<VariableInfo<'a>>,
+    debug_modified: bool,
     blocks: Vec<ArenaNode<'a>>,
     block_starts: HashMap<u32, ArenaNode<'a>>,
     /// Number of trailing instructions consumed by the warp that was just
@@ -97,6 +98,7 @@ pub fn build_function<'a>(
         instructions: prototype.instructions.to_vec(),
         line_map: prototype.debug.addr_to_line.to_vec(),
         variables: prototype.debug.variable_info.to_vec(),
+        debug_modified: false,
         blocks: Vec::new(),
         block_starts: HashMap::new(),
         warp_shift: 0,
@@ -119,6 +121,18 @@ impl<'a> Builder<'a> {
 
         let statements = self.build_function_blocks()?;
         let arguments = ArenaNode::new_identifiers(self.alloc, arguments);
+        let debug = if self.debug_modified && !prototype.debug.is_empty() {
+            self.alloc.alloc(DebugInfo {
+                addr_to_line: ArenaVec::from_iter_in(self.line_map.iter().copied(), &self.alloc),
+                upvalue_names: ArenaVec::from_iter_in(
+                    prototype.debug.upvalue_names.iter().copied(),
+                    &self.alloc,
+                ),
+                variable_info: ArenaVec::from_iter_in(self.variables.iter().copied(), &self.alloc),
+            })
+        } else {
+            prototype.debug
+        };
         let definition = FunctionDefinition {
             arguments,
             statements,
@@ -126,8 +140,8 @@ impl<'a> Builder<'a> {
                 prototype.constants.upvalue_refs.iter().copied(),
                 &self.alloc,
             ),
-            debug: prototype.debug,
-            instruction_count: prototype.instructions.len(),
+            debug,
+            instruction_count: self.instructions.len(),
             meta: Meta::default(),
         };
 
@@ -176,7 +190,7 @@ impl<'a> Builder<'a> {
         last_body: u32,
     ) -> Result<()> {
         for addr in first..=last {
-            let instruction = self.instructions[addr as usize];
+            let instruction = self.instruction_at(addr as usize)?;
 
             // Loop markers are searched up to `last`, not `last_body`,
             // otherwise a trailing `FORI` would be missed.
@@ -224,7 +238,9 @@ impl<'a> Builder<'a> {
     }
 
     fn set_warpins_count(&self, index: usize, count: u32) {
-        if let Node::Block(block) = &mut *self.blocks[index].borrow_mut() {
+        if let Some(node) = self.blocks.get(index)
+            && let Node::Block(block) = &mut *node.borrow_mut()
+        {
             block.warpins_count = count;
         }
     }
@@ -237,6 +253,13 @@ impl<'a> Builder<'a> {
 
     fn line_of(&self, addr: u32) -> u32 {
         self.line_map.get(addr as usize).copied().unwrap_or(0)
+    }
+
+    fn instruction_at(&self, addr: usize) -> Result<Ins> {
+        self.instructions
+            .get(addr)
+            .copied()
+            .ok_or_else(|| self.malformed(&format!("instruction {addr} is out of bounds")))
     }
 
     fn kgc(&self, index: u32) -> Result<&'a Const<'a>> {
@@ -297,6 +320,9 @@ impl<'a> Builder<'a> {
 
         last_addresses.sort_unstable();
         last_addresses.dedup();
+        if self.instructions.len() <= 1 {
+            return Err(self.malformed("function has no instructions"));
+        }
         last_addresses.push(self.instructions.len() as u32 - 1);
 
         // A jump to address 0 would create a block holding only the function
@@ -321,6 +347,10 @@ impl<'a> Builder<'a> {
             previous_last_address = last_address;
         }
 
+        if self.blocks.is_empty() {
+            return Err(self.malformed("function without blocks"));
+        }
+
         Ok(())
     }
 
@@ -334,11 +364,11 @@ impl<'a> Builder<'a> {
         for block in blocks {
             let (first, last, _) = self.block_addresses(block);
 
-            let start_addr = std::cmp::max(last - 1, first);
+            let start_addr = std::cmp::max(last.saturating_sub(1), first);
             let end_addr = last + 1;
             let warp = self.build_warp(last, start_addr, end_addr)?;
             let shift = self.warp_shift;
-            let last_body = last - shift;
+            let last_body = last.saturating_sub(shift);
 
             if let Node::Block(inner) = &mut *block.borrow_mut() {
                 inner.last_body_address = last_body;
@@ -376,8 +406,8 @@ impl<'a> Builder<'a> {
         start_addr: u32,
         end_addr: u32,
     ) -> Result<ArenaNode<'a>> {
-        let last = self.instructions[last_addr as usize];
-        let span = (end_addr - start_addr) as usize;
+        let last = self.instruction_at(last_addr as usize)?;
+        let span = end_addr.saturating_sub(start_addr) as usize;
 
         if matches!(last.op, Opcode::JMP | Opcode::UCLO | Opcode::ISNEXT) {
             self.build_jump_warp(last_addr, span)
@@ -394,11 +424,14 @@ impl<'a> Builder<'a> {
     }
 
     fn build_jump_warp(&mut self, last_addr: u32, span: usize) -> Result<ArenaNode<'a>> {
-        let last = self.instructions[last_addr as usize];
+        let last = self.instruction_at(last_addr as usize)?;
         let previous = if span == 1 {
             None
         } else {
-            Some(self.instructions[(last_addr - 1) as usize].op)
+            let prev_addr = last_addr
+                .checked_sub(1)
+                .ok_or_else(|| self.malformed("jump warp at address 0"))?;
+            Some(self.instruction_at(prev_addr as usize)?.op)
         };
 
         let is_conditional = previous.is_some_and(|op| (op as u32) <= Opcode::ISF as u32);
@@ -413,9 +446,11 @@ impl<'a> Builder<'a> {
     }
 
     fn build_conditional_warp(&mut self, last_addr: u32) -> Result<ArenaNode<'a>> {
-        let condition_addr = last_addr - 1;
-        let condition = self.instructions[condition_addr as usize];
-        let jump = self.instructions[last_addr as usize];
+        let condition_addr = last_addr
+            .checked_sub(1)
+            .ok_or_else(|| self.malformed("conditional warp at address 0"))?;
+        let condition = self.instruction_at(condition_addr as usize)?;
+        let jump = self.instruction_at(last_addr as usize)?;
 
         let (expression, slot) = if matches!(condition.op, Opcode::ISTC | Opcode::ISFC) {
             (
@@ -466,7 +501,7 @@ impl<'a> Builder<'a> {
                 inner.warpins_count = 1;
                 // The placeholder holds no instructions of its own: its body
                 // ends before it starts, exactly like an empty branch.
-                inner.last_body_address = last_addr - 1;
+                inner.last_body_address = last_addr.saturating_sub(1);
                 inner.warp = Some(flow);
             }
 
@@ -518,8 +553,10 @@ impl<'a> Builder<'a> {
     }
 
     fn build_iterator_warp(&mut self, last_addr: u32) -> Result<ArenaNode<'a>> {
-        let iterator_addr = last_addr - 1;
-        let iterator = self.instructions[iterator_addr as usize];
+        let iterator_addr = last_addr
+            .checked_sub(1)
+            .ok_or_else(|| self.malformed("iterator loop at address 0"))?;
+        let iterator = self.instruction_at(iterator_addr as usize)?;
         if !matches!(iterator.op, Opcode::ITERC | Opcode::ITERN) {
             return Err(self.malformed("iterator loop without an iterator call"));
         }
@@ -534,13 +571,15 @@ impl<'a> Builder<'a> {
             ],
         );
 
-        let last_slot = base + iterator.b - 2;
         let mut loop_variables = Vec::new();
-        for slot in base..=last_slot {
-            loop_variables.push(self.build_slot(iterator_addr - 1, slot));
+        if let Some(count) = iterator.b.checked_sub(1) {
+            for offset in 0..count {
+                loop_variables
+                    .push(self.build_slot(iterator_addr.saturating_sub(1), base + offset));
+            }
         }
 
-        let jump = self.instructions[last_addr as usize];
+        let jump = self.instruction_at(last_addr as usize)?;
         let destination = self.jump_destination(last_addr, &jump)?;
         let way_out = self.warp_in_block(last_addr + 1)?;
         let body = self.warp_in_block(destination)?;
@@ -1418,8 +1457,12 @@ impl<'a> Builder<'a> {
             }
 
             let loop_exit_addr = self.jump_destination(index as u32, &instruction)? as usize;
+            if loop_exit_addr <= index + 1 {
+                index += 1;
+                continue;
+            }
             let loop_condition_addr = loop_exit_addr - 1;
-            let condition = self.instructions[loop_condition_addr];
+            let condition = self.instruction_at(loop_condition_addr)?;
 
             if condition.op == Opcode::JMP {
                 index += 1;
@@ -1478,7 +1521,7 @@ impl<'a> Builder<'a> {
                 if checked.jump_offset() >= shift && destination == insertion_index + shift as usize
                 {
                     let next_index = j + 1;
-                    let following = self.instructions[next_index];
+                    let following = self.instruction_at(next_index)?;
                     if following.op == Opcode::JMP {
                         let following_destination =
                             self.jump_destination(next_index as u32, &following)? as usize;
@@ -1615,18 +1658,24 @@ impl<'a> Builder<'a> {
     }
 
     fn insert_instruction(&mut self, index: usize, instruction: Ins) {
-        let line = self.line_map[index - 1];
         self.instructions.insert(index, instruction);
-        self.line_map.insert(index, line);
+        if index > 0 && index <= self.line_map.len() {
+            let line = self.line_map[index - 1];
+            self.line_map.insert(index, line);
+        }
         self.shift_warp_destinations(1, index);
         self.shift_variable_info(1, index);
+        self.debug_modified = true;
     }
 
     fn remove_instruction(&mut self, index: usize) -> Ins {
         let removed = self.instructions.remove(index);
-        self.line_map.remove(index);
+        if index < self.line_map.len() {
+            self.line_map.remove(index);
+        }
         self.shift_warp_destinations(-1, index);
         self.shift_variable_info(-1, index);
+        self.debug_modified = true;
         removed
     }
 
@@ -1664,12 +1713,12 @@ impl<'a> Builder<'a> {
             if info.end_addr as usize > modified_index
                 || (shift > 0 && info.end_addr as usize == modified_index)
             {
-                info.end_addr = (i64::from(info.end_addr) + i64::from(shift)) as u32;
+                info.end_addr = info.end_addr.saturating_add_signed(shift);
             }
             if info.start_addr as usize > modified_index
                 || (shift > 0 && info.start_addr as usize == modified_index)
             {
-                info.start_addr = (i64::from(info.start_addr) + i64::from(shift)) as u32;
+                info.start_addr = info.start_addr.saturating_add_signed(shift);
             }
         }
     }
@@ -1688,4 +1737,197 @@ fn binary_operator_kind(op: Opcode) -> Option<BinaryOperatorKind> {
         Opcode::POW => Pow,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bytecode::debuginfo::VarKind;
+    use crate::bytecode::{Constants, Header, HeaderFlags, Magic, ProtoFlags};
+
+    fn make_chunk<'a>(
+        alloc: &'a Allocator,
+        instructions: Vec<Ins>,
+        debug: &'a DebugInfo<'a>,
+    ) -> Chunk<'a> {
+        let prototype = alloc.alloc(Prototype {
+            flags: ProtoFlags::default(),
+            num_params: 0,
+            frame_size: 4,
+            first_line: 1,
+            num_lines: 10,
+            instructions: ArenaVec::from_iter_in(instructions, &alloc),
+            constants: Constants::new_in(alloc),
+            debug,
+        });
+        Chunk {
+            header: Header {
+                magic: Magic::LuaJit,
+                version: 2,
+                flags: HeaderFlags::default(),
+                name: None,
+            },
+            root: prototype,
+        }
+    }
+
+    #[test]
+    fn stripped_repeat_until_repair_does_not_panic() {
+        let alloc = Allocator::default();
+        let mut loop_ins = Ins::new_ad(Opcode::LOOP, 0, 0);
+        loop_ins.set_jump_target(1, 3);
+        let mut uclo = Ins::new_ad(Opcode::UCLO, 0, 0);
+        uclo.set_jump_target(2, 3);
+
+        let instructions = vec![
+            Ins::new_ad(Opcode::FUNCF, 4, 0),
+            loop_ins,
+            uclo,
+            Ins::new_ad(Opcode::RET0, 0, 1),
+        ];
+        let debug = alloc.alloc(DebugInfo::new_in(&alloc));
+        let chunk = make_chunk(&alloc, instructions, debug);
+
+        let root = build(&alloc, &chunk).expect("stripped repair should succeed");
+        let Node::FunctionDefinition(def) = &*root.borrow() else {
+            panic!("expected function definition");
+        };
+        assert_eq!(def.instruction_count, 6);
+        assert!(def.debug.is_empty());
+    }
+
+    #[test]
+    fn stripped_unary_repair_does_not_panic() {
+        let alloc = Allocator::default();
+        let mut leading = Ins::new_ad(Opcode::JMP, 0, 0);
+        leading.set_jump_target(1, 5);
+        let mut cond_jump = Ins::new_ad(Opcode::JMP, 0, 0);
+        cond_jump.set_jump_target(4, 5);
+
+        let instructions = vec![
+            Ins::new_ad(Opcode::FUNCF, 4, 0),
+            leading,
+            Ins::new_abc(Opcode::ADDVV, 0, 1, 2),
+            Ins::new_ad(Opcode::ISTC, 3, 0),
+            cond_jump,
+            Ins::new_ad(Opcode::RET0, 0, 1),
+        ];
+        let debug = alloc.alloc(DebugInfo::new_in(&alloc));
+        let chunk = make_chunk(&alloc, instructions, debug);
+
+        let root = build(&alloc, &chunk).expect("stripped unary repair should succeed");
+        let Node::FunctionDefinition(def) = &*root.borrow() else {
+            panic!("expected function definition");
+        };
+        assert_eq!(def.instruction_count, 4);
+    }
+
+    #[test]
+    fn shifted_debug_info_is_preserved_after_repair() {
+        let arena = Allocator::default();
+        let alloc = &arena;
+        let mut loop_ins = Ins::new_ad(Opcode::LOOP, 0, 0);
+        loop_ins.set_jump_target(1, 3);
+        let mut uclo = Ins::new_ad(Opcode::UCLO, 0, 0);
+        uclo.set_jump_target(2, 3);
+
+        let instructions = vec![
+            Ins::new_ad(Opcode::FUNCF, 4, 0),
+            loop_ins,
+            uclo,
+            Ins::new_ad(Opcode::RET0, 0, 1),
+        ];
+        let debug = alloc.alloc(DebugInfo {
+            addr_to_line: ArenaVec::from_iter_in([0, 10, 11, 12], &alloc),
+            upvalue_names: ArenaVec::new_in(&alloc),
+            variable_info: ArenaVec::from_iter_in(
+                [
+                    VariableInfo {
+                        start_addr: 1,
+                        end_addr: 3,
+                        kind: VarKind::Visible,
+                        name: "x",
+                    },
+                    VariableInfo {
+                        start_addr: 3,
+                        end_addr: 4,
+                        kind: VarKind::Visible,
+                        name: "y",
+                    },
+                ],
+                &alloc,
+            ),
+        });
+        let chunk = make_chunk(alloc, instructions, debug);
+
+        let root = build(alloc, &chunk).expect("repair with debug info should succeed");
+        let Node::FunctionDefinition(def) = &*root.borrow() else {
+            panic!("expected function definition");
+        };
+        assert_eq!(def.instruction_count, 6);
+        assert_eq!(def.debug.addr_to_line.len(), 6);
+        assert_eq!(
+            (
+                def.debug.variable_info[0].start_addr,
+                def.debug.variable_info[0].end_addr
+            ),
+            (1, 5)
+        );
+        assert_eq!(
+            (
+                def.debug.variable_info[1].start_addr,
+                def.debug.variable_info[1].end_addr
+            ),
+            (5, 6)
+        );
+    }
+
+    #[test]
+    fn malformed_prototypes_return_error_instead_of_panicking() {
+        let alloc = Allocator::default();
+        let debug = alloc.alloc(DebugInfo::new_in(&alloc));
+
+        let header_only = make_chunk(&alloc, vec![Ins::new_ad(Opcode::FUNCF, 4, 0)], debug);
+        assert!(build(&alloc, &header_only).is_err());
+
+        let mut oob_loop = Ins::new_ad(Opcode::LOOP, 0, 0);
+        oob_loop.set_jump_target(1, 99);
+        let bad_loop = make_chunk(
+            &alloc,
+            vec![
+                Ins::new_ad(Opcode::FUNCF, 4, 0),
+                oob_loop,
+                Ins::new_ad(Opcode::RET0, 0, 1),
+            ],
+            debug,
+        );
+        assert!(build(&alloc, &bad_loop).is_err());
+
+        let mut back_loop = Ins::new_ad(Opcode::LOOP, 0, 0);
+        back_loop.set_jump_target(1, 0);
+        let backward_loop = make_chunk(
+            &alloc,
+            vec![
+                Ins::new_ad(Opcode::FUNCF, 4, 0),
+                back_loop,
+                Ins::new_ad(Opcode::RET0, 0, 1),
+            ],
+            debug,
+        );
+        let _ = build(&alloc, &backward_loop);
+
+        let mut iterl = Ins::new_ad(Opcode::ITERL, 2, 0);
+        iterl.set_jump_target(2, 1);
+        let zero_b_iter = make_chunk(
+            &alloc,
+            vec![
+                Ins::new_ad(Opcode::FUNCF, 4, 0),
+                Ins::new_abc(Opcode::ITERC, 2, 0, 0),
+                iterl,
+                Ins::new_ad(Opcode::RET0, 0, 1),
+            ],
+            debug,
+        );
+        let _ = build(&alloc, &zero_b_iter);
+    }
 }

@@ -391,7 +391,7 @@ impl<'a> PrePassVisitor<'a> {
             .borrow_mut()
             .block_set_flow_to(self.alloc, false_target);
         if let Node::Block(inner) = &mut *false_target.borrow_mut() {
-            inner.warpins_count -= 1;
+            inner.warpins_count = inner.warpins_count.saturating_sub(1);
         }
 
         positions.sort_unstable();
@@ -424,7 +424,7 @@ impl<'a> PrePassVisitor<'a> {
             inner.warpins_count += 1;
         }
         if let Node::Block(inner) = &mut *false_target.borrow_mut() {
-            inner.warpins_count -= 1;
+            inner.warpins_count = inner.warpins_count.saturating_sub(1);
         }
 
         blocks.remove(old_index);
@@ -454,8 +454,10 @@ impl<'a> PrePassVisitor<'a> {
 
         if let Node::Block(inner) = &mut *target.borrow_mut() {
             inner.last_address += 1;
+            if !inner.contents.is_empty() {
+                inner.contents.remove(0);
+            }
         }
-        target.borrow_mut().block_remove(0);
     }
 
     // MARK: materialized conditions

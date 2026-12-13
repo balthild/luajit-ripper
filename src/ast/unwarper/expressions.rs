@@ -44,7 +44,7 @@ pub fn unwarp_expressions<'a>(
     let mut start_index = 0usize;
     let mut end_index = 0usize;
 
-    while start_index < blocks.len() - 1 {
+    while start_index + 1 < blocks.len() {
         let start = blocks[start_index];
 
         if let Some(warp) = start.block_warp() {
