@@ -67,3 +67,7 @@ development.
   without picking up changes.
 - **CLI required feature flag**: `cargo build --release` builds only the library target and does not
   update `target/release/luajit-ripper`. Always specify `--features cli`.
+- **`should_skip_expression` must not reject `start` for non-adjacent predecessors**: Checking
+  `find_warps_to(before, start)` against the immediately preceding block triggers false positives
+  when a completed preceding `if ... end` joins into `start`, degrading `x = not cond and x` into
+  `if cond then x = false end`. Only non-`start` blocks (`b != start`) indicate nesting here.

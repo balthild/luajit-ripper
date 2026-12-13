@@ -773,7 +773,7 @@ fn unwarp_expressions_pack<'a>(
 ) -> Result<()> {
     let mut replacements = ReplacementMap::new();
 
-    for (index, expression) in pack.iter().rev().enumerate() {
+    for expression in pack.iter().rev() {
         let end = replacements.resolve(expression.end);
         let start = expression.start;
         let block = replacements.resolve(expression.block);
@@ -787,12 +787,10 @@ fn unwarp_expressions_pack<'a>(
 
         let (skip_expression, is_special) = should_skip_expression(
             expression,
-            index,
             start,
             block,
             &blocks[..start_index],
             &blocks[start_index + 1..end_index],
-            blocks,
         );
         if skip_expression {
             continue;
@@ -863,12 +861,10 @@ fn unwarp_expressions_pack<'a>(
 
 fn should_skip_expression<'a>(
     expression: &Expression<'a>,
-    index: usize,
     start: ArenaNode<'a>,
     block: ArenaNode<'a>,
     before: &[ArenaNode<'a>],
     body: &[ArenaNode<'a>],
-    blocks: &[ArenaNode<'a>],
 ) -> (bool, bool) {
     let mut is_special = false;
     let mut skip_expression = block == start && block.block_warp().is_jump();
@@ -923,13 +919,7 @@ fn should_skip_expression<'a>(
             }
 
             is_special = true;
-            let other_start = b != start;
-            let nested = index > 0
-                && find_warps_to(before, b).iter().any(|warp| {
-                    let previous = blocks[index - 1].block_warp();
-                    previous != Some(*warp)
-                });
-            if other_start || nested {
+            if b != start {
                 skip_expression = true;
                 break;
             }
