@@ -6,7 +6,7 @@
 
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::cli::DumpError;
 use crate::cli::paths::{Layout, SOURCE_EXTENSION, parent_of};
@@ -88,31 +88,40 @@ impl Tree {
 ///
 /// The leading `@` is kept as part of the first component, which is what the
 /// dumps of a real application look like (`@modules/logic/...`).
+/// Splits on both `/` and `\` regardless of host platform so dumps compiled on
+/// Windows are laid out into nested directories and traversal segments like
+/// `..\` cannot slip through on Unix.
 pub fn module_relative_path(chunk_name: &str) -> Option<PathBuf> {
-    if !chunk_name.starts_with('@') {
+    let rest = chunk_name.strip_prefix('@')?;
+    if rest.is_empty()
+        || rest.contains('\0')
+        || rest.starts_with(['/', '\\'])
+        || rest.ends_with(['/', '\\'])
+    {
         return None;
     }
 
-    // The name is read as a path so that it is split the way the machine that
-    // made the dump splits paths: on Windows a `\` in the name is a separator
-    // rather than part of a file name, which is what lets a `..` hidden behind
-    // one be seen for what it is.
-    let mut path = PathBuf::new();
-    for component in Path::new(chunk_name).components() {
-        // Only a plain name may decide where we write: a root, a prefix or a
-        // parent is refused rather than followed.
-        let Component::Normal(part) = component else {
-            return None;
-        };
-        path.push(part);
-    }
-    if path.as_os_str().is_empty() {
+    let mut segments = rest.split(['/', '\\']);
+    let first = segments.next()?;
+    if is_unsafe_segment(first) {
         return None;
+    }
+
+    let mut path = PathBuf::from(format!("@{first}"));
+    for segment in segments {
+        if is_unsafe_segment(segment) {
+            return None;
+        }
+        path.push(segment);
     }
 
     // `set_extension` leaves a name that already ends in `.lua` alone.
     path.set_extension(SOURCE_EXTENSION);
     Some(path)
+}
+
+fn is_unsafe_segment(segment: &str) -> bool {
+    segment.is_empty() || matches!(segment, "." | "..") || segment.contains(':')
 }
 
 /// The output location of `file` when the input tree is being mirrored.
@@ -191,4 +200,50 @@ pub fn write_source(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_relative_path_handles_unix_windows_and_mixed_separators() {
+        assert_eq!(
+            module_relative_path("@modules/pkg/one.lua"),
+            Some(PathBuf::from("@modules").join("pkg").join("one.lua"))
+        );
+        assert_eq!(
+            module_relative_path(r"@modules\pkg\one.lua"),
+            Some(PathBuf::from("@modules").join("pkg").join("one.lua"))
+        );
+        assert_eq!(
+            module_relative_path(r"@modules\pkg/one.lua"),
+            Some(PathBuf::from("@modules").join("pkg").join("one.lua"))
+        );
+        assert_eq!(
+            module_relative_path("@init"),
+            Some(PathBuf::from("@init.lua"))
+        );
+    }
+
+    #[test]
+    fn module_relative_path_rejects_unsafe_or_non_file_names() {
+        for bad in [
+            "=stdin",
+            "modules/a.lua",
+            "@",
+            "@/etc/passwd",
+            r"@\Windows\a.lua",
+            r"@C:\a.lua",
+            "@../evil.lua",
+            "@./a.lua",
+            "@modules/a/../evil.lua",
+            r"@modules\a\..\evil.lua",
+            "@modules//a.lua",
+            "@modules/a/",
+            "@modules/a\0b.lua",
+        ] {
+            assert_eq!(module_relative_path(bad), None, "should reject {bad:?}");
+        }
+    }
 }
