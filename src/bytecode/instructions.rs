@@ -116,11 +116,6 @@ impl Ins {
             i32::from(value)
         }
     }
-
-    /// Whether the two instructions denote the same operation.
-    pub fn same_op(&self, other: &Ins) -> bool {
-        self.op == other.op && self.a == other.a && self.b == other.b && self.cd == other.cd
-    }
 }
 
 #[cfg(test)]

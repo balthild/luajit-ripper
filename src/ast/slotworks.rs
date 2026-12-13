@@ -166,13 +166,6 @@ impl<'a> Visitor<'a> for TreeCleanup<'a, '_> {
 
 // MARK: path helpers
 
-fn is_list<'a>(node: ArenaNode<'a>) -> bool {
-    matches!(
-        &*node.borrow(),
-        Node::Variables(_) | Node::Identifiers(_) | Node::Expressions(_) | Node::Statements(_)
-    )
-}
-
 /// The nearest ancestor of the last node of `path` that is not a list.
 ///
 /// An identifier always sits inside some list, so the list itself is never the
@@ -308,9 +301,6 @@ struct SlotInfo<'a> {
     /// The assignment that writes the register.
     assignment: ArenaNode<'a>,
     references: ArenaVec<'a, SlotReference<'a>>,
-    /// The node that ended this register's life. ljd records it for debugging;
-    /// nothing in the pass reads it back.
-    termination: Option<ArenaNode<'a>>,
     /// Position of the write in the input, used to order the slots.
     slot_id: u32,
 }
@@ -327,7 +317,6 @@ impl<'a> SlotInfo<'a> {
             slot,
             assignment,
             references: ArenaVec::new_in(&alloc),
-            termination: None,
             slot_id,
         }))
     }
@@ -347,7 +336,6 @@ type KnownSlots<'a> = HashMap<u32, HashMap<i64, Info<'a>>>;
 
 struct CollectorState<'a> {
     known_slots: KnownSlots<'a>,
-    all_known_slots: KnownSlots<'a>,
     /// The state every finished block was left in, by block identity.
     block_slots: HashMap<usize, KnownSlots<'a>>,
     /// Which blocks the warp of a block can reach, by target identity.
@@ -359,7 +347,6 @@ impl<'a> CollectorState<'a> {
     fn new() -> Self {
         CollectorState {
             known_slots: KnownSlots::new(),
-            all_known_slots: KnownSlots::new(),
             block_slots: HashMap::new(),
             block_refs: HashMap::new(),
             block: None,
@@ -395,7 +382,6 @@ struct SlotsCollector<'a> {
     identify: bool,
     unwarped: bool,
     slots: Vec<Info<'a>>,
-    unused: Vec<Info<'a>>,
 }
 
 impl<'a> SlotsCollector<'a> {
@@ -404,7 +390,7 @@ impl<'a> SlotsCollector<'a> {
         root: ArenaNode<'a>,
         identify: bool,
         unwarped: bool,
-    ) -> (Vec<Info<'a>>, Vec<Info<'a>>) {
+    ) -> Vec<Info<'a>> {
         let mut collector = SlotsCollector {
             alloc,
             states: vec![CollectorState::new()],
@@ -414,11 +400,10 @@ impl<'a> SlotsCollector<'a> {
             identify,
             unwarped,
             slots: Vec::new(),
-            unused: Vec::new(),
         };
         root.traverse(&mut collector);
 
-        (collector.slots, collector.unused)
+        collector.slots
     }
 
     fn state(&mut self) -> &mut CollectorState<'a> {
@@ -443,43 +428,38 @@ impl<'a> SlotsCollector<'a> {
     }
 
     fn set_slot(&mut self, slot: u32, id: Option<u32>, info: Info<'a>) {
-        let state = self.state();
-        for target in [&mut state.known_slots, &mut state.all_known_slots] {
-            let slot_states = target.entry(slot).or_default();
-            slot_states.insert(id.map(i64::from).unwrap_or(-1), info);
-            // `-1` stands for the most recent definition, so it is only
-            // replaced when a real id is registered.
-            if id.is_some() {
-                slot_states.insert(-1, info);
-            }
+        let slot_states = self.state().known_slots.entry(slot).or_default();
+        slot_states.insert(id.map(i64::from).unwrap_or(-1), info);
+        // `-1` stands for the most recent definition, so it is only
+        // replaced when a real id is registered.
+        if id.is_some() {
+            slot_states.insert(-1, info);
         }
     }
 
     fn remove_slot(&mut self, slot: u32, id: Option<u32>) {
-        let state = self.state();
-        for target in [&mut state.known_slots, &mut state.all_known_slots] {
-            let Some(slot_states) = target.get_mut(&slot) else {
-                continue;
-            };
+        let target = &mut self.state().known_slots;
+        let Some(slot_states) = target.get_mut(&slot) else {
+            return;
+        };
 
-            match id {
-                Some(id) => {
-                    if let (Some(current), Some(most_recent)) =
-                        (slot_states.get(&i64::from(id)), slot_states.get(&-1))
-                        && same_info(current, most_recent)
-                    {
-                        slot_states.remove(&-1);
-                    }
-                    slot_states.remove(&i64::from(id));
-                }
-                None => {
+        match id {
+            Some(id) => {
+                if let (Some(current), Some(most_recent)) =
+                    (slot_states.get(&i64::from(id)), slot_states.get(&-1))
+                    && same_info(current, most_recent)
+                {
                     slot_states.remove(&-1);
                 }
+                slot_states.remove(&i64::from(id));
             }
+            None => {
+                slot_states.remove(&-1);
+            }
+        }
 
-            if slot_states.is_empty() {
-                target.remove(&slot);
-            }
+        if slot_states.is_empty() {
+            target.remove(&slot);
         }
     }
 
@@ -535,36 +515,28 @@ impl<'a> SlotsCollector<'a> {
     // MARK: registering slots
 
     fn commit_info(&mut self, info: Info<'a>) {
-        match info.borrow().references.len() {
-            0 => {}
-            1 => self.unused.push(info),
-            _ => self.slots.push(info),
+        if info.borrow().references.len() > 1 {
+            self.slots.push(info);
         }
     }
 
     /// Ends the life of the definition `id` refers to.
-    fn commit_slot(&mut self, slot: u32, id: Option<u32>, node: ArenaNode<'a>) {
+    fn commit_slot(&mut self, slot: u32, id: Option<u32>) {
         let Some(info) = self.get_slot(slot, id, true) else {
             return;
         };
 
-        info.borrow_mut().termination = Some(node);
         self.remove_slot(slot, id);
         self.commit_info(info);
     }
 
     /// Starts a new definition of `slot`.
-    fn register_slot(
-        &mut self,
-        node: ArenaNode<'a>,
-        slot: ArenaNode<'a>,
-        assignment: ArenaNode<'a>,
-    ) {
+    fn register_slot(&mut self, slot: ArenaNode<'a>, assignment: ArenaNode<'a>) {
         let Some(slot_number) = slot.identifier_slot() else {
             return;
         };
         let id = slot.identifier_id();
-        self.commit_slot(slot_number, id, node);
+        self.commit_slot(slot_number, id);
 
         // A register can be registered again by a later run over the same tree;
         // reusing the id keeps references from the previous run valid.
@@ -585,7 +557,7 @@ impl<'a> SlotsCollector<'a> {
     fn register_all_slots(&mut self, node: ArenaNode<'a>, slots: &[ArenaNode<'a>]) {
         for slot in slots {
             if slot.unnamed_slot().is_some() {
-                self.register_slot(node, *slot, node);
+                self.register_slot(*slot, node);
             }
         }
     }
@@ -778,7 +750,7 @@ fn collect_slots<'a>(
     identify: bool,
     unwarped: bool,
 ) -> Vec<Info<'a>> {
-    SlotsCollector::run(alloc, root, identify, unwarped).0
+    SlotsCollector::run(alloc, root, identify, unwarped)
 }
 
 /// Orders the slots by where they were written, so that a value is inlined into

@@ -137,22 +137,6 @@ fn unwarp_if_region<'a>(
         if !abort_loop
             && let Err(error) = unwarp_if_statement(alloc, start, &body, end, end, recovery)
         {
-            if std::env::var("LJR_DEBUG_IF").is_ok() {
-                eprintln!(
-                    "--- if start {} end {}",
-                    start.block_index(),
-                    end.block_index()
-                );
-                for block in &blocks {
-                    eprintln!("{}", block.debug_trace_line());
-                }
-                let mut out = String::new();
-                for block in &blocks {
-                    out.push_str(&super::super::dump::dump(*block));
-                }
-                eprintln!("{out}");
-            }
-
             // The region cannot be told apart from straight line code, so it is
             // written as such: the condition keeps its statements and the body
             // is dropped, which is what the block bookkeeping below does. The
@@ -175,36 +159,6 @@ fn unwarp_if_region<'a>(
     }
 
     Ok(remove_processed_blocks(&blocks, &boundaries))
-}
-
-// MARK: debug trace
-
-impl<'a> ArenaNode<'a> {
-    /// One line describing this block, its warp and where the warp goes, for
-    /// the `LJR_DEBUG_IF` trace.
-    fn debug_trace_line(self) -> String {
-        let index = self.block_index();
-        let range = self.block_range().unwrap_or((0, 0));
-        let contents = self.block_contents().len();
-        let detail = self
-            .block_warp()
-            .map(|warp| {
-                let borrowed = warp.borrow();
-                let targets = borrowed
-                    .block_targets()
-                    .iter()
-                    .map(|target| (*target).block_index().to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("{} -> {targets}", borrowed.kind())
-            })
-            .unwrap_or_else(|| "none".to_string());
-
-        format!(
-            "  block {index} [{}..{}] {contents} stmt {detail}",
-            range.0, range.1
-        )
-    }
 }
 
 // MARK: unreachable branches

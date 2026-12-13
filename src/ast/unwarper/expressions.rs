@@ -155,9 +155,6 @@ pub fn unwarp_expressions<'a>(
 // MARK: expressions
 
 /// One region that turned out to be an expression.
-///
-/// `slot` is the register the expression's value ends up in, which is what
-/// ties the branches of an expression together.
 #[derive(Clone)]
 struct Expression<'a> {
     /// The block the value is computed in.
@@ -166,24 +163,12 @@ struct Expression<'a> {
     start: ArenaNode<'a>,
     /// The block the region ends at.
     end: ArenaNode<'a>,
-    /// The register the value is kept in, `-1` while unknown.
-    slot: i64,
     /// What that register is, once it is known.
     slot_type: Option<IdentifierKind>,
     /// The identifier the value is written into.
     slot_ref: Option<ArenaNode<'a>>,
     /// Whether the result has to be checked before it is inlined.
     needs_validation: bool,
-}
-
-impl<'a> Expression<'a> {
-    fn same_as(&self, other: &Expression<'a>) -> bool {
-        self.block.same_as(other.block)
-            && self.start.same_as(other.start)
-            && self.end.same_as(other.end)
-            && self.slot == other.slot
-            && self.needs_validation == other.needs_validation
-    }
 }
 
 /// The end of the expression that reaches furthest.
@@ -498,7 +483,6 @@ fn find_expressions<'a>(
         block,
         start,
         end,
-        slot,
         slot_type,
         slot_ref,
         needs_validation,

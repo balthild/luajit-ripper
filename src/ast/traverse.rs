@@ -932,18 +932,6 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// Whether `items` contains `node`, comparing identity.
-    pub fn list_contains(&self, node: ArenaNode<'a>) -> bool {
-        self.list()
-            .is_some_and(|items| items.iter().any(|item| (*item).same_as(node)))
-    }
-
-    /// The position of `node` in `items`, comparing identity.
-    pub fn list_position(&self, node: ArenaNode<'a>) -> Option<usize> {
-        self.list()
-            .and_then(|items| items.iter().position(|item| (*item).same_as(node)))
-    }
-
     /// Replaces the contents of a list node.
     ///
     /// This is an inherent method rather than an extension method because it

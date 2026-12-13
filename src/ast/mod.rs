@@ -8,8 +8,6 @@
 //! 3. [`unwarper`] rebuilds structured control flow out of the graph.
 //! 4. the Lua writer renders the result.
 
-#![allow(dead_code)] // Parts of the node model are only used by later passes.
-
 pub mod accessors;
 pub mod builder;
 pub mod dump;

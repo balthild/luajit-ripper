@@ -18,7 +18,7 @@ use super::nodes::*;
 use crate::bytecode::constants::NumConst;
 use crate::bytecode::debuginfo::VariableInfo;
 use crate::bytecode::opcodes::{Mode, Opcode};
-use crate::bytecode::{Chunk, Const, ConstKey, Ins, Prototype};
+use crate::bytecode::{Chunk, Const, ConstKey, Ins, Prototype, SLOT_TRUE};
 use crate::error::{Error, Result};
 
 // MARK: instruction tables
@@ -47,15 +47,6 @@ const WARP_INSTRUCTIONS: [Opcode; 12] = [
     Opcode::JITERL,
     Opcode::LOOP,
 ];
-
-// MARK: sentinel slots
-
-/// Register slot number that stands for the constant `true`.
-const SLOT_TRUE: u32 = 2_000_000_001;
-
-/// Register slot number that stands for the constant `false`.
-#[allow(dead_code)]
-const SLOT_FALSE: u32 = 2_000_000_000;
 
 // MARK: warp predicates
 

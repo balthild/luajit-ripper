@@ -282,15 +282,6 @@ fn name_register<'a>(owner: ArenaNode<'a>, slot: u32, names: &[(u32, &'a str)]) 
     });
 }
 
-/// Whether register `slot` of `owner` can be named.
-///
-/// A `UCLO` closes every register at or above its base, so writes on either
-/// side of one belong to different variables. Each segment must hold at most
-/// one write, and the caller names every segment of its own.
-fn holds_one_variable(owner: ArenaNode<'_>, slot: u32) -> bool {
-    segments_of(owner, slot).is_some()
-}
-
 /// One live range of a register, cut at the `UCLO`s that close it.
 ///
 /// `start` is the first address the segment covers (the close that opens it,
