@@ -313,14 +313,15 @@ fn segments_of(owner: ArenaNode<'_>, slot: u32) -> Option<Vec<Segment<'_>>> {
                 .destinations
                 .list_contents()
                 .iter()
-                .any(|destination| writes_slot(*destination, slot))
-        }) || node.is_numeric_for_and(|inner| writes_slot(inner.variable, slot))
+                .any(|destination| destination.unnamed_slot() == Some(slot))
+        }) || node
+            .is_numeric_for_and(|inner| inner.variable.unnamed_slot() == Some(slot))
             || node.is_iterator_for_and(|inner| {
                 inner
                     .identifiers
                     .list_contents()
                     .iter()
-                    .any(|identifier| writes_slot(*identifier, slot))
+                    .any(|identifier| identifier.unnamed_slot() == Some(slot))
             });
         if writes_here {
             writes.push((node.borrow().addr()?, node));
@@ -398,12 +399,6 @@ fn segments_of(owner: ArenaNode<'_>, slot: u32) -> Option<Vec<Segment<'_>>> {
     }
 
     Some(segments)
-}
-
-fn writes_slot(node: ArenaNode<'_>, slot: u32) -> bool {
-    node.is_identifier_and(|identifier| {
-        identifier.kind == IdentifierKind::Slot && identifier.slot == slot
-    })
 }
 
 // MARK: walking

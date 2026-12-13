@@ -870,7 +870,7 @@ fn unwarp_expressions_pack<'a>(
                     ..Default::default()
                 },
             )?;
-            slotworks::simplify_ast(alloc, end, &mut |node| {
+            slotworks::simplify_ast(end, &mut |node| {
                 let _ = slotworks::eliminate_temporary(alloc, node, slotworks::Options::default());
             });
         } else {
@@ -882,7 +882,7 @@ fn unwarp_expressions_pack<'a>(
                     ..Default::default()
                 },
             )?;
-            slotworks::simplify_ast(alloc, end, &mut |node| {
+            slotworks::simplify_ast(end, &mut |node| {
                 let _ = slotworks::eliminate_temporary(alloc, node, slotworks::Options::default());
             });
         }

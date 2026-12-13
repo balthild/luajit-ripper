@@ -156,7 +156,7 @@ pub fn unwarp<'a>(
 
     // With everything rebuilt, the calls that pass their receiver as the first
     // argument can be written as method calls.
-    slotworks::simplify_ast(alloc, function, &mut |_| {});
+    slotworks::simplify_ast(function, &mut |_| {});
 
     let unwarped = Unwarped {
         region_gave_up: state.gave_up(),

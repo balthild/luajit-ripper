@@ -28,7 +28,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use oxc_allocator::{Allocator, ArenaHashSet, ArenaVec};
+use oxc_allocator::{Allocator, ArenaVec};
 
 use super::ext::*;
 use super::helpers::insert_table_record;
@@ -75,13 +75,13 @@ pub fn eliminate_temporary<'a>(
     root: ArenaNode<'a>,
     options: Options,
 ) -> Result<()> {
-    let invalidated = Invalidated::new_in(alloc);
+    let mut invalidated = Invalidated::new();
 
-    eliminate_multres(root, &invalidated)?;
+    eliminate_multres(root, &mut invalidated)?;
 
     let mut slots = collect_slots(alloc, root, options.identify_slots, options.unwarped);
     sort_slots(&mut slots);
-    eliminate_collected(alloc, root, slots, options, &invalidated)?;
+    eliminate_collected(alloc, root, slots, options, &mut invalidated)?;
 
     if !options.unwarped {
         cleanup_invalid_nodes(root, &invalidated);
@@ -91,11 +91,7 @@ pub fn eliminate_temporary<'a>(
 }
 
 /// Runs the simplifier over the tree, calling `callback` for the parts it changed.
-pub fn simplify_ast<'a>(
-    _alloc: &'a Allocator,
-    root: ArenaNode<'a>,
-    callback: &mut dyn FnMut(ArenaNode<'a>),
-) {
+pub fn simplify_ast<'a>(root: ArenaNode<'a>, callback: &mut dyn FnMut(ArenaNode<'a>)) {
     root.traverse(&mut SimplifyVisitor::new(callback));
 }
 
@@ -109,8 +105,8 @@ fn internal(message: &str) -> Error {
 ///
 /// ljd marks a node with an `_invalidated` attribute; since the flag only means
 /// something for the run that set it, it is kept here instead of on the nodes.
-#[derive(Clone, Copy)]
-struct Invalidated<'a>(&'a RefCell<ArenaHashSet<'a, ArenaNode<'a>>>);
+#[derive(Default)]
+struct Invalidated<'a>(HashSet<ArenaNode<'a>>);
 
 /// Whether two records describe the same thing.
 ///
@@ -121,16 +117,16 @@ fn same_info<'a>(a: &Info<'a>, b: &Info<'a>) -> bool {
 }
 
 impl<'a> Invalidated<'a> {
-    fn new_in(alloc: &'a Allocator) -> Self {
-        Invalidated(alloc.alloc(RefCell::new(ArenaHashSet::new_in(alloc))))
+    fn new() -> Self {
+        Invalidated(HashSet::new())
     }
 
-    fn mark(&self, node: ArenaNode<'a>) {
-        self.0.borrow_mut().insert(node);
+    fn mark(&mut self, node: ArenaNode<'a>) {
+        self.0.insert(node);
     }
 
     fn is_marked(&self, node: ArenaNode<'a>) -> bool {
-        self.0.borrow().contains(&node)
+        self.0.contains(&node)
     }
 }
 
@@ -182,9 +178,7 @@ fn assignment_source<'a>(assignment: ArenaNode<'a>) -> Result<ArenaNode<'a>> {
     };
     inner
         .expressions
-        .list_contents()
-        .into_iter()
-        .next()
+        .list_first()
         .ok_or_else(|| internal("an assignment without a value"))
 }
 
@@ -263,11 +257,11 @@ fn is_written_by_its_loop(path: &[ArenaNode<'_>], slot: u32) -> bool {
             continue;
         }
         let writes = node.is_assignment_and(|inner| {
-            inner
-                .destinations
-                .list_contents()
-                .iter()
-                .any(|destination| writes_register(*destination, slot))
+            inner.destinations.borrow().list().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|destination| destination.unnamed_slot() == Some(slot))
+            })
         });
         if writes {
             return true;
@@ -276,12 +270,6 @@ fn is_written_by_its_loop(path: &[ArenaNode<'_>], slot: u32) -> bool {
     }
 
     false
-}
-
-fn writes_register(node: ArenaNode<'_>, slot: u32) -> bool {
-    node.is_identifier_and(|identifier| {
-        identifier.kind == IdentifierKind::Slot && identifier.slot == slot
-    })
 }
 
 /// A register and everything that refers to it.
@@ -296,12 +284,7 @@ struct SlotInfo<'a> {
 
 impl<'a> SlotInfo<'a> {
     /// Allocates a fresh register record in the arena the tree lives in.
-    fn emplace(
-        alloc: &'a Allocator,
-        slot: u32,
-        assignment: ArenaNode<'a>,
-        slot_id: u32,
-    ) -> Info<'a> {
+    fn new(alloc: &'a Allocator, slot: u32, assignment: ArenaNode<'a>, slot_id: u32) -> Info<'a> {
         alloc.alloc(RefCell::new(SlotInfo {
             slot,
             assignment,
@@ -317,9 +300,22 @@ impl<'a> SlotInfo<'a> {
 /// copy and its address is its identity.
 type Info<'a> = &'a RefCell<SlotInfo<'a>>;
 
-/// For each register, the live definitions by id. The entry under `-1` is the
-/// most recent one, which is what a plain reference to the register means.
-type KnownSlots<'a> = HashMap<u32, HashMap<i64, Info<'a>>>;
+/// The live definitions of one register: the most recent one plus any
+/// definitions indexed by their explicit slot id.
+#[derive(Clone, Default)]
+struct SlotEntries<'a> {
+    latest: Option<Info<'a>>,
+    by_id: HashMap<u32, Info<'a>>,
+}
+
+impl<'a> SlotEntries<'a> {
+    fn is_empty(&self) -> bool {
+        self.latest.is_none() && self.by_id.is_empty()
+    }
+}
+
+/// For each register, its live definitions.
+type KnownSlots<'a> = HashMap<u32, SlotEntries<'a>>;
 
 // MARK: collecting
 
@@ -343,13 +339,13 @@ impl<'a> CollectorState<'a> {
     }
 
     /// The definitions of every register that are live right now, with the
-    /// duplicate entries under `-1` left out.
+    /// `latest` shortcut left out.
     fn definitions(&self) -> Vec<Info<'a>> {
         let mut infos: Vec<Info<'a>> = Vec::new();
-        for slot_states in self.known_slots.values() {
-            for (id, info) in slot_states {
-                if i64::from(info.borrow().slot_id) == *id
-                    && !infos.iter().any(|existing| same_info(existing, info))
+        for entries in self.known_slots.values() {
+            for (&id, &info) in &entries.by_id {
+                if info.borrow().slot_id == id
+                    && !infos.iter().any(|existing| same_info(existing, &info))
                 {
                     infos.push(info);
                 }
@@ -407,47 +403,45 @@ impl<'a> SlotsCollector<'a> {
 
     /// The definition of `slot` the current block knows about.
     fn get_slot(&self, slot: u32, id: Option<u32>, exact: bool) -> Option<Info<'a>> {
-        let slot_states = self.read_state().known_slots.get(&slot)?;
-        let info = slot_states.get(&id.map(i64::from).unwrap_or(-1))?;
+        let entries = self.read_state().known_slots.get(&slot)?;
+        let info = match id {
+            Some(id) => *entries.by_id.get(&id)?,
+            None => entries.latest?,
+        };
 
-        if exact && info.borrow().slot_id != id.unwrap_or(u32::MAX) {
+        if exact && Some(info.borrow().slot_id) != id {
             return None;
         }
         Some(info)
     }
 
-    fn set_slot(&mut self, slot: u32, id: Option<u32>, info: Info<'a>) {
-        let slot_states = self.state().known_slots.entry(slot).or_default();
-        slot_states.insert(id.map(i64::from).unwrap_or(-1), info);
-        // `-1` stands for the most recent definition, so it is only
-        // replaced when a real id is registered.
-        if id.is_some() {
-            slot_states.insert(-1, info);
-        }
+    fn set_slot(&mut self, slot: u32, id: u32, info: Info<'a>) {
+        let entries = self.state().known_slots.entry(slot).or_default();
+        entries.by_id.insert(id, info);
+        entries.latest = Some(info);
     }
 
     fn remove_slot(&mut self, slot: u32, id: Option<u32>) {
         let target = &mut self.state().known_slots;
-        let Some(slot_states) = target.get_mut(&slot) else {
+        let Some(entries) = target.get_mut(&slot) else {
             return;
         };
 
         match id {
             Some(id) => {
-                if let (Some(current), Some(most_recent)) =
-                    (slot_states.get(&i64::from(id)), slot_states.get(&-1))
-                    && same_info(current, most_recent)
+                if let (Some(current), Some(most_recent)) = (entries.by_id.get(&id), entries.latest)
+                    && same_info(current, &most_recent)
                 {
-                    slot_states.remove(&-1);
+                    entries.latest = None;
                 }
-                slot_states.remove(&i64::from(id));
+                entries.by_id.remove(&id);
             }
             None => {
-                slot_states.remove(&-1);
+                entries.latest = None;
             }
         }
 
-        if slot_states.is_empty() {
+        if entries.is_empty() {
             target.remove(&slot);
         }
     }
@@ -474,9 +468,9 @@ impl<'a> SlotsCollector<'a> {
 
         if let Some(info) = known
             .and_then(|known| known.get(&slot))
-            .and_then(|slots| slots.get(&-1))
+            .and_then(|entries| entries.latest)
         {
-            return Some(vec![*info]);
+            return Some(vec![info]);
         }
 
         // Keep track of the blocks visited so that a loop cannot turn this into
@@ -539,8 +533,8 @@ impl<'a> SlotsCollector<'a> {
             }
         };
 
-        let info = SlotInfo::emplace(self.alloc, slot_number, assignment, slot_id);
-        self.set_slot(slot_number, Some(slot_id), info);
+        let info = SlotInfo::new(self.alloc, slot_number, assignment, slot_id);
+        self.set_slot(slot_number, slot_id, info);
     }
 
     fn register_all_slots(&mut self, node: ArenaNode<'a>, slots: &[ArenaNode<'a>]) {
@@ -657,35 +651,27 @@ impl<'a> Visitor<'a> for SlotsCollector<'a> {
 
         self.path.push(node);
 
-        enum Action<'b> {
-            None,
-            Enter,
-            Assignment(ArenaNode<'b>, Vec<ArenaNode<'b>>),
-            Identifier,
-            Block,
-        }
-
-        let action = {
-            let borrowed = node.borrow();
-            match &*borrowed {
-                Node::FunctionDefinition(_) => Action::Enter,
-                Node::Assignment(inner) => {
-                    Action::Assignment(inner.expressions, inner.destinations.list_contents())
-                }
-                Node::Identifier(_) => Action::Identifier,
-                Node::Block(_) => Action::Block,
-                _ => Action::None,
+        let borrowed = node.borrow();
+        match &*borrowed {
+            Node::FunctionDefinition(_) => {
+                drop(borrowed);
+                self.states.push(CollectorState::new());
             }
-        };
-
-        match action {
-            Action::None => {}
-            Action::Enter => self.states.push(CollectorState::new()),
-            Action::Assignment(expressions, destinations) => {
-                self.visit_assignment(node, expressions, destinations)
+            Node::Assignment(inner) => {
+                let expressions = inner.expressions;
+                let destinations = inner.destinations.list_contents();
+                drop(borrowed);
+                self.visit_assignment(node, expressions, destinations);
             }
-            Action::Identifier => self.visit_identifier(node),
-            Action::Block => self.state().block = Some(node),
+            Node::Identifier(_) => {
+                drop(borrowed);
+                self.visit_identifier(node);
+            }
+            Node::Block(_) => {
+                drop(borrowed);
+                self.state().block = Some(node);
+            }
+            _ => {}
         }
 
         true
@@ -694,28 +680,18 @@ impl<'a> Visitor<'a> for SlotsCollector<'a> {
     fn leave(&mut self, node: ArenaNode<'a>) {
         self.path.pop();
 
-        enum Action {
-            None,
-            Assignment,
-            Block,
-            Function,
-        }
-
-        let action = {
-            let borrowed = node.borrow();
-            match &*borrowed {
-                Node::Assignment(_) => Action::Assignment,
-                Node::Block(_) => Action::Block,
-                Node::FunctionDefinition(_) => Action::Function,
-                _ => Action::None,
+        let borrowed = node.borrow();
+        match &*borrowed {
+            Node::Assignment(_) => {
+                drop(borrowed);
+                self.skip = None;
             }
-        };
-
-        match action {
-            Action::None => {}
-            Action::Assignment => self.skip = None,
-            Action::Block => self.leave_block(node),
-            Action::Function => {
+            Node::Block(_) => {
+                drop(borrowed);
+                self.leave_block(node);
+            }
+            Node::FunctionDefinition(_) => {
+                drop(borrowed);
                 // An unwarped tree has no blocks to end a register's life, so
                 // anything still live is committed when its function ends.
                 if self.unwarped && self.states.len() == 1 {
@@ -726,6 +702,7 @@ impl<'a> Visitor<'a> for SlotsCollector<'a> {
                 }
                 self.states.pop();
             }
+            _ => {}
         }
     }
 }
@@ -753,12 +730,33 @@ struct SimpleReference<'a> {
     reference: SlotReference<'a>,
 }
 
+/// A single-slot reference folded into a table constructor.
+struct TableReference<'a> {
+    info: Info<'a>,
+    reference: SlotReference<'a>,
+}
+
+/// One destination of a multi-result assignment moved into its consuming assignment.
+struct MassiveReference<'a> {
+    origin: ArenaNode<'a>,
+    info: Info<'a>,
+    base_assignment: ArenaNode<'a>,
+    destination: ArenaNode<'a>,
+}
+
+/// A multi-result call or vararg feeding a generic `for` loop warp.
+struct IteratorReference<'a> {
+    info: Info<'a>,
+    source: ArenaNode<'a>,
+    warp: ArenaNode<'a>,
+}
+
 struct RefsProcessData<'a> {
     slots: Vec<Info<'a>>,
     simple: Vec<SimpleReference<'a>>,
-    massive: Vec<(ArenaNode<'a>, Info<'a>, ArenaNode<'a>, ArenaNode<'a>)>,
-    tables: Vec<(Info<'a>, SlotReference<'a>)>,
-    iterators: Vec<(Info<'a>, ArenaNode<'a>, ArenaNode<'a>)>,
+    massive: Vec<MassiveReference<'a>>,
+    tables: Vec<TableReference<'a>>,
+    iterators: Vec<IteratorReference<'a>>,
     unsafe_slots: Vec<Info<'a>>,
 }
 
@@ -780,7 +778,7 @@ fn eliminate_collected<'a>(
     root: ArenaNode<'a>,
     slots: Vec<Info<'a>>,
     options: Options,
-    invalidated: &Invalidated<'a>,
+    invalidated: &mut Invalidated<'a>,
 ) -> Result<()> {
     let mut data = RefsProcessData::new(slots);
 
@@ -812,7 +810,11 @@ fn fill_refs<'a>(
     for info in data.slots.clone() {
         let assignment = info.borrow().assignment;
         let destination_count = match &*assignment.borrow() {
-            Node::Assignment(inner) => inner.destinations.list_contents().len(),
+            Node::Assignment(inner) => inner
+                .destinations
+                .borrow()
+                .list()
+                .map_or(0, |items| items.len()),
             _ => {
                 return Err(internal(
                     "a register was defined by something other than an assignment",
@@ -882,7 +884,10 @@ fn fill_simple_refs<'a>(
             statement.is_assignment_and(|inner| inner.destinations.list_first() == Some(holder));
 
         if source.is_table_constructor() && is_element && is_destination && all_ctor_refs {
-            data.tables.push((info, reference.clone_in(alloc)));
+            data.tables.push(TableReference {
+                info,
+                reference: reference.clone_in(alloc),
+            });
         } else {
             new_simple.push(SimpleReference {
                 info,
@@ -1004,10 +1009,19 @@ fn fill_massive_refs<'a>(
                 return Ok(());
             }
 
-            data.massive.push((origin, info, base, destination));
+            data.massive.push(MassiveReference {
+                origin,
+                info,
+                base_assignment: base,
+                destination,
+            });
         }
         Node::IteratorWarp(_) => {
-            data.iterators.push((info, source, holder));
+            data.iterators.push(IteratorReference {
+                info,
+                source,
+                warp: holder,
+            });
         }
         _ => {}
     }
@@ -1021,7 +1035,7 @@ fn fill_massive_refs<'a>(
 fn eliminate_simple_cases<'a>(
     alloc: &'a Allocator,
     simple: &[SimpleReference<'a>],
-    invalidated: &Invalidated<'a>,
+    invalidated: &mut Invalidated<'a>,
 ) -> Result<()> {
     for entry in simple {
         let info = entry.info;
@@ -1142,20 +1156,20 @@ fn is_index_key<'a>(entry: &SimpleReference<'a>) -> bool {
 /// Folds a register that only assigns into a table constructor into it.
 fn eliminate_into_table_constructors<'a>(
     alloc: &'a Allocator,
-    tables: &[(Info<'a>, SlotReference<'a>)],
-    invalidated: &Invalidated<'a>,
+    tables: &[TableReference<'a>],
+    invalidated: &mut Invalidated<'a>,
 ) -> Result<()> {
-    for (info, reference) in tables {
-        let assignment = info.borrow().assignment;
+    for entry in tables {
+        let assignment = entry.info.borrow().assignment;
         let constructor = assignment_source(assignment)?;
 
         // The reference sits inside the assignment that puts it in the table,
         // so the path is at least as long as that statement.
-        if reference.path.len() < 4 {
+        if entry.reference.path.len() < 4 {
             continue;
         }
-        let element = reference.path[reference.path.len() - 2];
-        let base = reference.path[reference.path.len() - 4];
+        let element = entry.reference.path[entry.reference.path.len() - 2];
+        let base = entry.reference.path[entry.reference.path.len() - 4];
 
         if !base.is_assignment() {
             continue;
@@ -1177,24 +1191,24 @@ fn eliminate_into_table_constructors<'a>(
 
 /// Moves the results of a call or vararg back into a multiple assignment.
 fn eliminate_mass_assignments<'a>(
-    massive: &[(ArenaNode<'a>, Info<'a>, ArenaNode<'a>, ArenaNode<'a>)],
-    invalidated: &Invalidated<'a>,
+    massive: &[MassiveReference<'a>],
+    invalidated: &mut Invalidated<'a>,
 ) {
-    for (identifier, info, base_assignment, destination) in massive {
+    for entry in massive {
         // The simple case elimination may have removed this assignment
         // already, in which case there is nothing left to do.
-        if invalidated.is_marked(*base_assignment) {
+        if invalidated.is_marked(entry.base_assignment) {
             continue;
         }
 
-        let assignment = info.borrow().assignment;
+        let assignment = entry.info.borrow().assignment;
         let destinations = match &*assignment.borrow() {
             Node::Assignment(inner) => inner.destinations,
             _ => continue,
         };
 
-        if replace_in_list(destinations, *identifier, *destination) {
-            invalidated.mark(*base_assignment);
+        if replace_in_list(destinations, entry.origin, entry.destination) {
+            invalidated.mark(entry.base_assignment);
         }
     }
 }
@@ -1202,19 +1216,19 @@ fn eliminate_mass_assignments<'a>(
 /// Turns the registers of a generic `for` loop into its variables.
 fn eliminate_iterators<'a>(
     alloc: &'a Allocator,
-    iterators: &[(Info<'a>, ArenaNode<'a>, ArenaNode<'a>)],
-    invalidated: &Invalidated<'a>,
+    iterators: &[IteratorReference<'a>],
+    invalidated: &mut Invalidated<'a>,
 ) -> Result<()> {
     let mut processed: Vec<ArenaNode<'a>> = Vec::new();
 
-    for (info, source, warp) in iterators {
-        if processed.contains(warp) {
+    for entry in iterators {
+        if processed.contains(&entry.warp) {
             continue;
         }
-        let assignment = info.borrow().assignment;
+        let assignment = entry.info.borrow().assignment;
 
         let (controls, destinations) = {
-            let borrowed = warp.borrow();
+            let borrowed = entry.warp.borrow();
             let Node::IteratorWarp(inner) = &*borrowed else {
                 continue;
             };
@@ -1251,13 +1265,13 @@ fn eliminate_iterators<'a>(
 
         let replacement = match prefix {
             Some(prefix) => vec![prefix],
-            None => vec![*source],
+            None => vec![entry.source],
         };
-        if let Node::IteratorWarp(inner) = &mut *warp.borrow_mut() {
+        if let Node::IteratorWarp(inner) = &mut *entry.warp.borrow_mut() {
             inner.controls = ArenaNode::new_expressions(alloc, replacement);
         }
 
-        processed.push(*warp);
+        processed.push(entry.warp);
         invalidated.mark(assignment);
     }
 
@@ -1276,7 +1290,7 @@ fn recheck_unsafe_cases<'a>(
     root: ArenaNode<'a>,
     unsafe_slots: &[Info<'a>],
     options: Options,
-    invalidated: &Invalidated<'a>,
+    invalidated: &mut Invalidated<'a>,
 ) -> Result<()> {
     if unsafe_slots.is_empty() {
         return Ok(());
@@ -1308,13 +1322,12 @@ fn recheck_unsafe_cases<'a>(
         return Ok(());
     }
 
-    let invalidated = *invalidated;
     let mut callback = |node: ArenaNode<'a>| {
         if !options.unwarped && !node.is_block() {
             return;
         }
 
-        cleanup_invalid_nodes(node, &invalidated);
+        cleanup_invalid_nodes(node, invalidated);
 
         let mut new_slots = collect_slots(alloc, node, false, options.unwarped);
         if options.safe_mode {
@@ -1335,15 +1348,15 @@ fn recheck_unsafe_cases<'a>(
         )
         .is_ok()
         {
-            let _ = eliminate_simple_cases(alloc, &data.simple, &invalidated);
+            let _ = eliminate_simple_cases(alloc, &data.simple, invalidated);
         }
     };
 
     if options.unwarped {
-        simplify_ast(alloc, root, &mut callback);
+        simplify_ast(root, &mut callback);
     } else {
         for block in blocks {
-            simplify_ast(alloc, block, &mut callback);
+            simplify_ast(block, &mut callback);
         }
     }
 
@@ -1466,7 +1479,7 @@ impl<'a> Visitor<'a> for SimplifyVisitor<'a, '_> {
 /// The marker is what this rewrites.
 struct MultresEliminator<'a, 'c> {
     last_value: Option<ArenaNode<'a>>,
-    invalidated: &'c Invalidated<'a>,
+    invalidated: &'c mut Invalidated<'a>,
     failure: Option<Error>,
 }
 
@@ -1541,7 +1554,8 @@ impl<'a> Visitor<'a> for MultresEliminator<'a, '_> {
 
 /// The position of the `MULTRES` marker in a list, if it has one.
 fn mul_res_index<'a>(list: ArenaNode<'a>) -> Option<usize> {
-    list.list_contents()
+    list.borrow()
+        .list()?
         .iter()
         .position(|node| node.is_mul_tres())
 }
@@ -1554,7 +1568,7 @@ fn replace_at<'a>(list: ArenaNode<'a>, index: usize, value: ArenaNode<'a>) {
 }
 
 /// Rewrites `MULTRES` back into the call it stands for.
-fn eliminate_multres<'a>(root: ArenaNode<'a>, invalidated: &Invalidated<'a>) -> Result<()> {
+fn eliminate_multres<'a>(root: ArenaNode<'a>, invalidated: &mut Invalidated<'a>) -> Result<()> {
     let mut visitor = MultresEliminator {
         last_value: None,
         invalidated,
