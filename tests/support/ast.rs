@@ -66,6 +66,7 @@ fn pre_pass(
 ) -> Result<(), luajit_ripper::Error> {
     luajit_ripper::ast::mutator::pre_pass(alloc, root);
     luajit_ripper::ast::locals::mark_locals(root, false);
+    luajit_ripper::ast::upvalues::link_upvalues(alloc, root);
     luajit_ripper::ast::slotworks::eliminate_temporary(
         alloc,
         root,

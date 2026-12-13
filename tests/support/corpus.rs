@@ -105,7 +105,7 @@ fn sample_size() -> usize {
 }
 
 /// Whether a sample size asks for the whole corpus.
-fn is_full(value: &str) -> bool {
+pub fn is_full(value: &str) -> bool {
     matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "full")
 }
 
@@ -135,7 +135,7 @@ fn time_seed() -> u64 {
 /// other few. Drawing them at random rather than off a fixed stride is what
 /// keeps a partial run from looking at the same dumps every time, and the seed
 /// is what makes a run repeatable when one of them has to be looked at again.
-fn sample(files: &[PathBuf], size: usize, rng: &mut Rng) -> Vec<PathBuf> {
+pub fn sample(files: &[PathBuf], size: usize, rng: &mut Rng) -> Vec<PathBuf> {
     if size == 0 || size >= files.len() {
         return files.to_vec();
     }
@@ -155,65 +155,4 @@ fn sample(files: &[PathBuf], size: usize, rng: &mut Rng) -> Vec<PathBuf> {
         .collect();
     picked.sort();
     picked
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn numbered(count: usize) -> Vec<PathBuf> {
-        (0..count)
-            .map(|index| PathBuf::from(format!("{index}.ljbc")))
-            .collect()
-    }
-
-    #[test]
-    fn a_sample_is_the_size_that_was_asked_for() {
-        let files = numbered(1000);
-        for size in [1, 4, 128, 999] {
-            assert_eq!(sample(&files, size, &mut Rng::new(1)).len(), size);
-        }
-    }
-
-    #[test]
-    fn a_sample_of_everything_is_everything() {
-        let files = numbered(10);
-        let mut rng = Rng::new(7);
-        assert_eq!(sample(&files, 10, &mut rng), files);
-        assert_eq!(sample(&files, 0, &mut rng), files);
-        assert_eq!(sample(&files, 99, &mut rng), files);
-    }
-
-    #[test]
-    fn a_sample_is_a_subset_of_the_corpus() {
-        let files = numbered(1000);
-        let picked = sample(&files, 333, &mut Rng::new(42));
-        // No dump is drawn twice...
-        let mut unique = picked.clone();
-        unique.sort();
-        unique.dedup();
-        assert_eq!(unique.len(), picked.len(), "a dump was drawn twice");
-        // ...every one of them comes from the corpus...
-        assert!(picked.iter().all(|path| files.contains(path)));
-        // ...and they are handed over in path order.
-        assert_eq!(picked, unique);
-    }
-
-    #[test]
-    fn a_seed_pins_the_sample() {
-        let files = numbered(1000);
-        let picked = |seed| sample(&files, 64, &mut Rng::new(seed));
-        assert_eq!(picked(2026), picked(2026));
-        assert_ne!(picked(2026), picked(2027));
-    }
-
-    #[test]
-    fn only_zero_and_full_ask_for_the_whole_corpus() {
-        assert!(is_full("0"));
-        assert!(is_full("full"));
-        assert!(is_full(" FULL "));
-        assert!(!is_full("1"));
-        assert!(!is_full("128"));
-        assert!(!is_full(""));
-    }
 }
