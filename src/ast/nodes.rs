@@ -298,13 +298,11 @@ impl fmt::Debug for ArenaNode<'_> {
     }
 }
 
-/// Whether two wrappers are the same node.
+/// Whether two wrappers refer to the same node in the arena.
 ///
-/// This is the same question
-/// [`same_as`](crate::ast::accessors::NodeAccessorExt::same_as) asks, written
-/// the way a [`HashSet`](std::collections::HashSet) needs it. It is deliberately
-/// *not* derived: a derived `PartialEq` would compare the payloads, which would
-/// read through the borrow flag and recurse into a cyclic graph.
+/// This is deliberately *not* derived: a derived `PartialEq` would compare
+/// the payloads, which would read through the borrow flag and recurse into a
+/// cyclic graph.
 impl PartialEq for ArenaNode<'_> {
     fn eq(&self, other: &Self) -> bool {
         self.key() == other.key()
@@ -954,23 +952,6 @@ pub struct NumericLoopWarp<'a> {
 pub trait AsNode<'a> {
     /// The node, if there is one.
     fn as_node(&self) -> Option<impl Deref<Target = Node<'a>>>;
-
-    /// Identity of the node, if there is one.
-    ///
-    /// This is the one answer to "which node is this": the address of the node
-    /// itself, the same number [`ArenaNode::key`] reports.
-    /// [`same_as`](crate::ast::accessors::NodeAccessorExt::same_as) compares
-    /// these, and the passes key their sets on them, so an implementation that
-    /// named the wrapper rather than the node would quietly make every set hold
-    /// a different number for one node.
-    ///
-    /// Taking it never borrows the cell: a pass may ask whether two nodes are
-    /// the same while it holds a mutable borrow of one of them, which a
-    /// borrow-based answer would turn into a panic. The [`ArenaNode`] forms
-    /// therefore override this instead of going through [`as_node`](Self::as_node).
-    fn as_key(&self) -> Option<usize> {
-        self.as_node().map(|node| std::ptr::from_ref(&*node).addr())
-    }
 }
 
 impl<'a> AsNode<'a> for Node<'a> {
@@ -995,29 +976,17 @@ impl<'a> AsNode<'a> for ArenaNode<'a> {
     fn as_node(&self) -> Option<impl Deref<Target = Node<'a>>> {
         Some(self.borrow())
     }
-
-    fn as_key(&self) -> Option<usize> {
-        Some(self.key())
-    }
 }
 
 impl<'a> AsNode<'a> for Option<ArenaNode<'a>> {
     fn as_node(&self) -> Option<impl Deref<Target = Node<'a>>> {
         Some(self.as_ref()?.borrow())
     }
-
-    fn as_key(&self) -> Option<usize> {
-        self.map(|node| node.key())
-    }
 }
 
 impl<'a> AsNode<'a> for Option<&ArenaNode<'a>> {
     fn as_node(&self) -> Option<impl Deref<Target = Node<'a>>> {
         Some(self.as_ref()?.borrow())
-    }
-
-    fn as_key(&self) -> Option<usize> {
-        self.map(|node| node.key())
     }
 }
 
@@ -1026,7 +995,6 @@ impl<'a> AsNode<'a> for Option<&ArenaNode<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ast::accessors::NodeAccessorExt;
 
     #[test]
     fn identity_names_the_node_rather_than_the_wrapper() {
@@ -1034,28 +1002,25 @@ mod tests {
         let node = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
         let other = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
 
-        // `key` and `same_as` have to agree: when one of them named the wrapper
-        // instead of the node, every identity-keyed set in the passes held a
-        // different number for one node and the output came out garbled with
-        // no error anywhere.
-        assert_eq!(node.as_key(), Some(node.key()));
+        // `key` and `PartialEq` have to agree: when one of them named the
+        // wrapper instead of the node, every identity-keyed set in the passes
+        // held a different entry for one node and the output came out garbled
+        // with no error anywhere.
         assert_ne!(node.key(), other.key());
-        assert!(node.same_as(node));
-        assert!(!node.same_as(other));
+        assert_eq!(node, node);
+        assert_ne!(node, other);
 
         // A copy of the wrapper is the same node, because it is the same cell.
         let copy = node;
         assert_eq!(copy.key(), node.key());
-        assert!(node.same_as(copy));
+        assert_eq!(node, copy);
 
         // The `Option` forms answer the same way, which is what the graph
         // passes actually hold.
         let absent: Option<ArenaNode<'_>> = None;
-        assert!(Some(node).same_as(Some(copy)));
-        assert!(!Some(node).same_as(Some(other)));
-        assert!(!Some(node).same_as(absent));
-        assert!(Some(node).same_optional_as(Some(copy)));
-        assert!(!node.same_optional_as(Some(other)));
+        assert_eq!(Some(node), Some(copy));
+        assert_ne!(Some(node), Some(other));
+        assert_ne!(Some(node), absent);
     }
 
     #[test]
@@ -1076,9 +1041,8 @@ mod tests {
             std::panic::catch_unwind(plain_borrow).is_err(),
             "a borrow while the node is mutably borrowed has to panic"
         );
-        assert!(node.same_as(node));
-        assert!(node.same_optional_as(Some(node)));
-        assert_eq!(node.as_key(), Some(node.key()));
+        assert_eq!(node, node);
+        assert_eq!(Some(node), Some(node));
         drop(held);
     }
 

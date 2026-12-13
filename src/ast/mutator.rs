@@ -254,7 +254,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
         // numeric loop flows straight into its body.
         let expected_target = if iterator { end } else { body };
         let matches = match start_warp.jump_of() {
-            Some((kind, target)) => kind == expected && target.same_as(expected_target),
+            Some((kind, target)) => kind == expected && target == Some(expected_target),
             None => false,
         };
         if !matches {
@@ -334,7 +334,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
                 return;
             }
 
-            if !current.same_as(target) {
+            if current != target {
                 break current;
             }
 
@@ -350,7 +350,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
             None => return,
         };
         let reaches_false = node_warp.jump_of().and_then(|(_, target)| target);
-        if !reaches_false.same_optional_as(Some(false_target)) {
+        if reaches_false != Some(false_target) {
             return;
         }
 
@@ -383,7 +383,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
             .map(|position| (position, blocks[position]))
             .find(|(position, _)| !positions.contains(position))
             .map(|(_, block)| block);
-        if !next_live.same_optional_as(Some(false_target)) {
+        if next_live != Some(false_target) {
             return;
         }
 
@@ -623,7 +623,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
             }
 
             if let Some((true_target, false_target, slot)) = warp.conditional_targets() {
-                if !true_target.same_optional_as(false_target) {
+                if true_target != false_target {
                     self.simplify_unreachable_conditional_warps(&mut blocks, index);
                 } else if let Some(slot) = slot {
                     // The block that reads the condition has to be the one
@@ -666,7 +666,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
             // encloses it.
             let mut use_break = false;
             for (start, end) in &state.loops {
-                if end.same_optional_as(Some(target)) {
+                if *end == Some(target) {
                     use_break = blocks.iter().position(|item| *item == *start) < Some(index);
                     break;
                 }

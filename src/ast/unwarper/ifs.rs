@@ -126,10 +126,7 @@ fn unwarp_if_region<'a>(
         if is_end
             && body.len() == 1
             && body[0].block_contents().is_empty()
-            && start
-                .block_warp()
-                .target(true)
-                .same_optional_as(body[0].block_warp().target(true))
+            && start.block_warp().target(true) == body[0].block_warp().target(true)
         {
             abort_loop = true;
         }
@@ -239,12 +236,12 @@ fn unwarp_if_statement<'a>(
         .as_ref()
         .filter(|warp| warp.is_unconditional_warp())
         .and_then(|warp| warp.target(false))
-        .same_optional_as(Some(false_target));
+        == Some(false_target);
     let falls_into_end = then_out.as_ref().is_end_warp();
     let false_is_join = else_start_index == Some(body.len().saturating_sub(1))
         && (falls_into_false || falls_into_end);
 
-    if !false_is_join && !false_target.same_as(end) && !false_target.same_as(topmost_end) {
+    if !false_is_join && false_target != end && false_target != topmost_end {
         // There is an `else` branch.
         let else_start_index = body
             .iter()
@@ -294,9 +291,7 @@ fn unwarp_if_statement<'a>(
         let then_is_empty = then_blocks.len() == 1
             && then_blocks[0].block_contents().len() == 1
             && then_blocks[0].block_contents()[0].is_no_op();
-        let targets_match = then_warp_out
-            .target(true)
-            .same_optional_as(else_warp_out.target(true));
+        let targets_match = then_warp_out.target(true) == else_warp_out.target(true);
 
         let invert_branches = targets_match
             && then_is_empty
@@ -381,7 +376,7 @@ fn extract_if_expression<'a>(
 
     // A jump out of the region marks the block after it as a way out, which is
     // how the end of the condition is found.
-    let mut falses: HashSet<usize> = HashSet::new();
+    let mut falses: HashSet<ArenaNode<'a>> = HashSet::new();
     for index in 0..body.len().saturating_sub(1) {
         let block = body[index];
         let Some(warp) = block.block_warp() else {
@@ -394,13 +389,13 @@ fn extract_if_expression<'a>(
         let Some(target) = borrowed.target(false) else {
             continue;
         };
-        if !target.same_as(end) && !target.same_as(topmost_end) {
+        if target != end && target != topmost_end {
             continue;
         }
-        falses.insert(body[index + 1].key());
+        falses.insert(body[index + 1]);
     }
-    falses.insert(end.key());
-    falses.insert(topmost_end.key());
+    falses.insert(end);
+    falses.insert(topmost_end);
 
     let (false_target, expression_end) = search_expression_end(&expression, &falses)?;
 
@@ -428,7 +423,7 @@ fn extract_if_expression<'a>(
 /// out of the region.
 fn search_expression_end<'a>(
     expression: &[ArenaNode<'a>],
-    falses: &HashSet<usize>,
+    falses: &HashSet<ArenaNode<'a>>,
 ) -> Result<(ArenaNode<'a>, usize)> {
     let mut expression_end = None;
     let mut false_target: Option<ArenaNode<'a>> = None;
@@ -440,7 +435,7 @@ fn search_expression_end<'a>(
         let Some(target) = warp.target(true) else {
             continue;
         };
-        if !falses.contains(&target.key()) {
+        if !falses.contains(&target) {
             continue;
         }
 
@@ -449,7 +444,7 @@ fn search_expression_end<'a>(
                 false_target = Some(target);
                 expression_end = Some(index + 1);
             }
-            Some(current) if current.same_as(target) => {
+            Some(current) if current == target => {
                 expression_end = Some(index + 1);
             }
             Some(_) => break,
@@ -467,7 +462,7 @@ fn search_expression_end<'a>(
                 let target = block.block_warp().and_then(|warp| warp.target(true));
                 match (joined, target) {
                     (None, Some(target)) => joined = Some(target),
-                    (Some(current), Some(target)) if current.same_as(target) => {}
+                    (Some(current), Some(target)) if current == target => {}
                     _ => return Err(internal("an if condition does not leave through a branch")),
                 }
             }

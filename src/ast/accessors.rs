@@ -287,36 +287,6 @@ macro_rules! node_predicates {
                 loop_targets_of(self.as_node().as_deref()?)
             }
 
-            /// Whether both sides hold a node and it is the same one.
-            ///
-            /// A side that holds no node is never the same as anything, not even
-            /// as another empty side. Where two absent nodes have to count as
-            /// equal, use [`same_optional_as`](NodeAccessorExt::same_optional_as).
-            ///
-            /// Identity is [`ArenaNode::key`](crate::ast::nodes::ArenaNode::key):
-            /// the address of the node in the arena, which never moves what it
-            /// has handed out.
-            fn same_as(&self, other: impl AsNode<'a>) -> bool {
-                match (self.as_key(), other.as_key()) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => false,
-                }
-            }
-
-            /// Whether the two sides are the same node, with two absent sides
-            /// counting as the same.
-            ///
-            /// This is the question a pass asks when it wants to know whether a
-            /// target it looked up is still the one it expects: both lookups
-            /// coming back empty is agreement, not a mismatch.
-            fn same_optional_as(&self, other: impl AsNode<'a>) -> bool {
-                match (self.as_key(), other.as_key()) {
-                    (Some(a), Some(b)) => a == b,
-                    (None, None) => true,
-                    _ => false,
-                }
-            }
-
             /// Whether a pass gave up on the node.
             fn has_error(&self) -> bool {
                 self.as_node().as_deref().is_some_and(node_has_error)
@@ -764,36 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn identity_is_the_node_not_the_reference() {
-        let alloc = &Allocator::new();
-        let one = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
-        let other = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
-        let alias = one;
-
-        assert!(one.same_as(alias));
-        assert!(!one.same_as(other));
-        assert!(Some(one).same_as(Some(alias)));
-        assert!(!Some(one).same_as(Some(other)));
-    }
-
-    #[test]
-    fn an_absent_node_is_never_the_same_as_anything() {
-        let alloc = &Allocator::new();
-        let node = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
-        let absent: Option<ArenaNode<'_>> = None;
-
-        // `same_as` says no, even to another absent node; `same_optional_as`
-        // is the one that treats two absent nodes as agreeing.
-        assert!(!absent.same_as(absent));
-        assert!(!absent.same_as(Some(node)));
-        assert!(!Some(node).same_as(absent));
-        assert!(absent.same_optional_as(absent));
-        assert!(!absent.same_optional_as(Some(node)));
-        assert!(!Some(node).same_optional_as(absent));
-        assert!(Some(node).same_optional_as(Some(node)));
-    }
-
-    #[test]
     fn a_warp_reports_and_replaces_its_target() {
         let alloc = &Allocator::new();
         let target = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
@@ -801,7 +741,7 @@ mod tests {
 
         assert!(jump.target(false).is_none());
         jump.borrow_mut().set_target(Some(target));
-        assert!(jump.target(false).unwrap().same_as(target));
+        assert_eq!(jump.target(false), Some(target));
 
         // A node that is not a warp has no target and quietly ignores one.
         let primitive = ArenaNode::new_primitive(alloc, PrimitiveKind::True);

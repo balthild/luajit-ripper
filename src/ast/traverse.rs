@@ -242,7 +242,7 @@ fn deep_clone_into<'a>(
     let kids = copy.borrow().children();
     for child in kids {
         let cloned = deep_clone_into(alloc, child, copies);
-        if cloned.same_as(child) {
+        if cloned == child {
             continue;
         }
         while copy.borrow_mut().replace_child(child, cloned) {}
@@ -646,7 +646,7 @@ impl<'a> Node<'a> {
 }
 
 fn replace_slot<'a>(slot: &mut ArenaNode<'a>, old: ArenaNode<'a>, new: ArenaNode<'a>) -> bool {
-    if (*slot).same_as(old) {
+    if *slot == old {
         *slot = new;
         true
     } else {
@@ -660,7 +660,7 @@ fn replace_in_list<'a>(
     new: ArenaNode<'a>,
 ) -> bool {
     for item in items.iter_mut() {
-        if (*item).same_as(old) {
+        if *item == old {
             *item = new;
             return true;
         }

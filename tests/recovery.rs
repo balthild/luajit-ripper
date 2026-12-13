@@ -114,7 +114,7 @@ fn a_marker_survives_a_deep_clone() {
 
     let copy = statement.deep_clone(support::arena());
     assert!(copy.has_error(), "the copy carries the mark");
-    assert!(!statement.same_as(copy), "the clone is a node of its own");
+    assert_ne!(statement, copy, "the clone is a node of its own");
 }
 
 #[test]
@@ -159,12 +159,12 @@ fn a_cloned_graph_jumps_within_itself() {
     let target = copied[0].block_warp().and_then(|warp| warp.target(true));
 
     let copied_second = target.expect("the copy keeps the jump");
-    assert!(
-        copied_second.same_as(copied[1]),
+    assert_eq!(
+        copied_second, copied[1],
         "the copy jumps to the block it was copied with"
     );
-    assert!(
-        !copied_second.same_as(second),
+    assert_ne!(
+        copied_second, second,
         "the copy must jump to a copy, not into the original graph"
     );
 }

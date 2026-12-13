@@ -279,12 +279,12 @@ fn replace_targets<'a>(
 
         match &mut *warp.borrow_mut() {
             Node::UnconditionalWarp(inner) => {
-                if inner.target.same_as(original) {
+                if inner.target == Some(original) {
                     inner.target = Some(replacement);
                 }
             }
             Node::ConditionalWarp(inner) => {
-                if inner.true_target.same_as(original) {
+                if inner.true_target == Some(original) {
                     inner.true_target = Some(replacement);
                 }
                 let target_last = inner
@@ -296,23 +296,23 @@ fn replace_targets<'a>(
                     (Some(target), Some(current)) => target > current,
                     _ => false,
                 };
-                if inner.false_target.same_as(original) && (forward || add_jumpback) {
+                if inner.false_target == Some(original) && (forward || add_jumpback) {
                     inner.false_target = Some(replacement);
                 }
             }
             Node::IteratorWarp(inner) => {
-                if inner.way_out.same_as(original) {
+                if inner.way_out == Some(original) {
                     inner.way_out = Some(replacement);
                 }
-                if inner.body.same_as(original) {
+                if inner.body == Some(original) {
                     inner.body = Some(replacement);
                 }
             }
             Node::NumericLoopWarp(inner) => {
-                if inner.way_out.same_as(original) {
+                if inner.way_out == Some(original) {
                     inner.way_out = Some(replacement);
                 }
-                if inner.body.same_as(original) {
+                if inner.body == Some(original) {
                     inner.body = Some(replacement);
                 }
             }
@@ -341,7 +341,7 @@ fn find_branching_end<'a>(
             return Some(*block);
         };
 
-        if warp.is_unconditional_warp() && target.same_as(end) {
+        if warp.is_unconditional_warp() && target == end {
             return Some(end);
         }
 
@@ -422,7 +422,7 @@ fn extract_if_body<'a>(
     let end_index = match blocks.iter().position(|item| *item == end) {
         Some(index) => index,
         None => {
-            if topmost_end.same_as(end) {
+            if topmost_end == Some(end) {
                 blocks.len()
             } else {
                 return None;
@@ -541,11 +541,7 @@ fn find_warps_to<'a>(blocks: &[ArenaNode<'a>], target: ArenaNode<'a>) -> Vec<Are
             continue;
         };
         let borrowed = warp.borrow();
-        if borrowed
-            .block_targets()
-            .iter()
-            .any(|candidate| (*candidate).same_as(target))
-        {
+        if borrowed.block_targets().contains(&target) {
             sources.push(*block);
         }
     }
@@ -593,7 +589,7 @@ pub fn glue_flows<'a>(alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> {
             let target = warp
                 .target(false)
                 .ok_or_else(|| internal("flow warp without a target"))?;
-            if !target.same_as(blocks[index + 1]) {
+            if target != blocks[index + 1] {
                 return Err(internal("fallthrough edge that skips a block"));
             }
 

@@ -115,7 +115,7 @@ fn creation_addr<'a>(owner: ArenaNode<'a>, child: ArenaNode<'a>) -> Option<u32> 
     let mut stack: Vec<ArenaNode<'_>> = owner.borrow().children();
     while let Some(node) = stack.pop() {
         if node.is_function_definition() {
-            if node.same_as(child) {
+            if node == child {
                 // The creation itself has no address of its own; the caller
                 // treats a missing one as the earliest code.
                 return None;
@@ -125,7 +125,7 @@ fn creation_addr<'a>(owner: ArenaNode<'a>, child: ArenaNode<'a>) -> Option<u32> 
         if node.is_assignment() {
             let mut inner: Vec<ArenaNode<'_>> = vec![node];
             while let Some(current) = inner.pop() {
-                if current.same_as(child) {
+                if current == child {
                     return node.borrow().addr();
                 }
                 inner.extend(current.borrow().children());

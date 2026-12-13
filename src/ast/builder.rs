@@ -474,7 +474,7 @@ impl<'a> Builder<'a> {
             let position = self
                 .blocks
                 .iter()
-                .position(|candidate| (*candidate).same_as(original_true_target))
+                .position(|candidate| *candidate == original_true_target)
                 .ok_or_else(|| self.malformed("conditional target is not a block"))?;
             self.blocks.insert(position, block);
             self.create_no_op(last_addr, block);

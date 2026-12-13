@@ -110,7 +110,7 @@ fn internal(message: &str) -> Error {
 /// ljd marks a node with an `_invalidated` attribute; since the flag only means
 /// something for the run that set it, it is kept here instead of on the nodes.
 #[derive(Clone, Copy)]
-struct Invalidated<'a>(&'a RefCell<ArenaHashSet<'a, usize>>);
+struct Invalidated<'a>(&'a RefCell<ArenaHashSet<'a, ArenaNode<'a>>>);
 
 /// Whether two records describe the same thing.
 ///
@@ -126,11 +126,11 @@ impl<'a> Invalidated<'a> {
     }
 
     fn mark(&self, node: ArenaNode<'a>) {
-        self.0.borrow_mut().insert(node.key());
+        self.0.borrow_mut().insert(node);
     }
 
     fn is_marked(&self, node: ArenaNode<'a>) -> bool {
-        self.0.borrow().contains(&node.key())
+        self.0.borrow().contains(&node)
     }
 }
 
@@ -337,9 +337,9 @@ type KnownSlots<'a> = HashMap<u32, HashMap<i64, Info<'a>>>;
 struct CollectorState<'a> {
     known_slots: KnownSlots<'a>,
     /// The state every finished block was left in, by block identity.
-    block_slots: HashMap<usize, KnownSlots<'a>>,
+    block_slots: HashMap<ArenaNode<'a>, KnownSlots<'a>>,
     /// Which blocks the warp of a block can reach, by target identity.
-    block_refs: HashMap<usize, Vec<usize>>,
+    block_refs: HashMap<ArenaNode<'a>, Vec<ArenaNode<'a>>>,
     block: Option<ArenaNode<'a>>,
 }
 
@@ -468,11 +468,11 @@ impl<'a> SlotsCollector<'a> {
     fn find_slot_assignments(
         &self,
         slot: u32,
-        block: Option<usize>,
-        visited: &mut HashSet<usize>,
+        block: Option<ArenaNode<'a>>,
+        visited: &mut HashSet<ArenaNode<'a>>,
     ) -> Option<Vec<Info<'a>>> {
         let state = self.read_state();
-        let current = state.block.map(|node| node.key());
+        let current = state.block;
         let block = block.or(current)?;
 
         // While a block is being walked its state lives in the collector; once
@@ -640,19 +640,16 @@ impl<'a> SlotsCollector<'a> {
 
         let state = self.state();
         for target in targets {
-            let refs = state.block_refs.entry(target.key()).or_default();
-            let key = node.key();
-            if !refs.contains(&key) {
-                refs.push(key);
+            let refs = state.block_refs.entry(target).or_default();
+            if !refs.contains(&node) {
+                refs.push(node);
             }
         }
 
         // The state a block ends in is what a later block sees when it looks
         // backwards through the graph.
         let infos = state.definitions();
-        state
-            .block_slots
-            .insert(node.key(), state.known_slots.clone());
+        state.block_slots.insert(node, state.known_slots.clone());
         state.known_slots = KnownSlots::new();
 
         for info in infos {
@@ -664,7 +661,7 @@ impl<'a> SlotsCollector<'a> {
 impl<'a> Visitor<'a> for SlotsCollector<'a> {
     fn visit(&mut self, node: ArenaNode<'a>) -> bool {
         if let Some(skip) = self.skip
-            && skip.same_as(node)
+            && skip == node
         {
             return false;
         }
@@ -893,7 +890,7 @@ fn fill_simple_refs<'a>(
         // through an assignment destination.
         let statement = get_holder(&reference.path[..path_index]);
         let is_destination =
-            statement.is_assignment_and(|inner| inner.destinations.list_first().same_as(holder));
+            statement.is_assignment_and(|inner| inner.destinations.list_first() == Some(holder));
 
         if source.is_table_constructor() && is_element && is_destination && all_ctor_refs {
             data.tables.push((info, reference.clone_in(alloc)));
@@ -1058,13 +1055,13 @@ fn eliminate_simple_cases<'a>(
         // Inlining a constant into a place that cannot hold one produces code
         // Lua will not parse, as in `local a = nil; a()`.
         if source.is_primitive() || source.is_constant() {
-            if holder.is_function_call_and(|call| call.function.same_as(destination)) {
+            if holder.is_function_call_and(|call| call.function == destination) {
                 continue;
             }
             // A string survives being inlined into an index, because it is a
             // key; any other constant does not.
             if !source.is_constant_string()
-                && holder.is_table_element_and(|element| element.table.same_as(destination))
+                && holder.is_table_element_and(|element| element.table == destination)
             {
                 continue;
             }
@@ -1154,7 +1151,7 @@ fn is_index_key<'a>(entry: &SimpleReference<'a>) -> bool {
         return false;
     };
 
-    holder.is_table_element_and(|element| element.key.same_as(entry.reference.identifier))
+    holder.is_table_element_and(|element| element.key == entry.reference.identifier)
 }
 
 /// Folds a register that only assigns into a table constructor into it.
@@ -1469,7 +1466,7 @@ impl<'a> Visitor<'a> for SimplifyVisitor<'a, '_> {
     fn leave(&mut self, node: ArenaNode<'a>) {
         // The outermost node is the last one to be left, so it is where a
         // change that no block reported gets reported.
-        if self.root.same_as(node) {
+        if self.root == Some(node) {
             self.root = None;
             self.flush(node);
             return;

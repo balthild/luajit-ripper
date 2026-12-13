@@ -41,7 +41,7 @@ pub fn fix_loops<'a>(
     let lookup =
         |replacements: &[(ArenaNode<'a>, ArenaNode<'a>)], node: ArenaNode<'a>| -> ArenaNode<'a> {
             for (from, to) in replacements {
-                if (*from).same_as(node) {
+                if *from == node {
                     return *to;
                 }
             }
@@ -166,7 +166,7 @@ fn find_all_loops<'a>(
     // Two jumps back to the same block are the same loop: all but the last one
     // are `continue` statements the compiler put in, so the loop they describe
     // is dropped again.
-    let mut starts: Vec<(usize, (ArenaNode<'a>, ArenaNode<'a>))> = Vec::new();
+    let mut starts: Vec<(ArenaNode<'a>, (ArenaNode<'a>, ArenaNode<'a>))> = Vec::new();
 
     let mut i = 0usize;
     while i < blocks.len() {
@@ -209,19 +209,19 @@ fn find_all_loops<'a>(
                 let entry = (start, blocks[i + 1]);
                 let previous = starts
                     .iter()
-                    .find(|(key, _)| *key == start.key())
+                    .find(|(key, _)| *key == start)
                     .map(|(_, entry)| *entry);
                 if let Some(previous) = previous
                     && let Some(index) = loops
                         .iter()
-                        .position(|(s, e)| (*s).same_as(previous.0) && (*e).same_as(previous.1))
+                        .position(|(s, e)| *s == previous.0 && *e == previous.1)
                 {
                     loops.remove(index);
                 }
 
                 loops.push(entry);
-                starts.retain(|(key, _)| *key != start.key());
-                starts.push((start.key(), entry));
+                starts.retain(|(key, _)| *key != start);
+                starts.push((start, entry));
             }
         } else if repeat_until {
             // The warp is a branch here, and a branch is described by where its
@@ -248,7 +248,7 @@ fn find_all_loops<'a>(
                     break;
                 };
 
-                if !block.same_as(first) && !block.block_contents().is_empty() {
+                if block != first && !block.block_contents().is_empty() {
                     break;
                 }
                 if warp.is_end_warp() {
@@ -259,7 +259,7 @@ fn find_all_loops<'a>(
                     break;
                 };
                 if target.block_index() < block.block_index() {
-                    if target.same_as(start) {
+                    if target == start {
                         start = target;
                         end = block;
                         last_i = i;
@@ -322,7 +322,7 @@ fn cleanup_breaks_and_if_ends<'a>(
             if !warp.is_unconditional_warp() {
                 return Err(internal("a loop does not end with a jump"));
             }
-            if !warp.target(false).same_optional_as(Some(*start)) {
+            if warp.target(false) != Some(*start) {
                 return Err(internal("a loop back edge does not reach its start"));
             }
 
@@ -343,7 +343,7 @@ fn cleanup_breaks_and_if_ends<'a>(
                     .get(current_end_index.wrapping_sub(1))
                     .ok_or_else(|| internal("a loop without a body"))?;
 
-                if last.same_as(*end) {
+                if last == *end {
                     // The end of the loop is also the last block of the body,
                     // so a block has to be made for the jump to land on.
                     let new_block = create_next_block(alloc, last);
@@ -365,7 +365,7 @@ fn cleanup_breaks_and_if_ends<'a>(
                 if !last_warp.is_unconditional_warp() {
                     return Err(internal("a loop end without a jump"));
                 }
-                if !last_warp.target(false).same_optional_as(Some(*start)) {
+                if last_warp.target(false) != Some(*start) {
                     return Err(internal("a loop end does not jump back"));
                 }
 
@@ -492,15 +492,15 @@ fn unwarp_breaks<'a>(
     blocks: &mut Vec<ArenaNode<'a>>,
     next_block: ArenaNode<'a>,
 ) -> Result<()> {
-    let mut blocks_set: HashSet<usize> = HashSet::new();
-    blocks_set.insert(start.key());
+    let mut blocks_set: HashSet<ArenaNode<'a>> = HashSet::new();
+    blocks_set.insert(start);
     for block in blocks.iter() {
-        blocks_set.insert(block.key());
+        blocks_set.insert(*block);
     }
 
     let ends = next_block.possible_ends()?;
 
-    let mut breaks: HashSet<usize> = HashSet::new();
+    let mut breaks: HashSet<ArenaNode<'a>> = HashSet::new();
     let mut patched: Vec<ArenaNode<'a>> = Vec::new();
     let length = blocks.len();
 
@@ -518,11 +518,11 @@ fn unwarp_breaks<'a>(
         let Some(target) = warp.target(false) else {
             return Err(internal("a jump without a target"));
         };
-        if blocks_set.contains(&target.key()) {
+        if blocks_set.contains(&target) {
             patched.push(block);
             continue;
         }
-        if !ends.contains(&target.key()) {
+        if !ends.contains(&target) {
             return Err(Error::Unsupported(
                 "goto statements are not supported".to_string(),
             ));
@@ -560,7 +560,7 @@ fn unwarp_breaks<'a>(
             block.borrow_mut().block_set_flow_to(alloc, next);
         }
 
-        breaks.insert(block.key());
+        breaks.insert(block);
     }
 
     *blocks = patched;
@@ -576,7 +576,7 @@ fn unwarp_breaks<'a>(
     for block in blocks.iter().rev() {
         let block = *block;
 
-        if breaks.contains(&block.key()) {
+        if breaks.contains(&block) {
             pending_break = None;
             let kind = if block.block_warpins() == 0 {
                 BREAK_ONE_USE
@@ -605,10 +605,10 @@ fn unwarp_breaks<'a>(
             target
         };
 
-        if blocks_set.contains(&target.key()) {
+        if blocks_set.contains(&target) {
             continue;
         }
-        if !ends.contains(&target.key()) {
+        if !ends.contains(&target) {
             return Err(Error::Unsupported(
                 "goto statements are not supported".to_string(),
             ));
@@ -660,9 +660,9 @@ fn unwarp_breaks<'a>(
 
 impl<'a> ArenaNode<'a> {
     /// The blocks a jump chain can end at, starting at this block.
-    fn possible_ends(self) -> Result<HashSet<usize>> {
-        let mut ends: HashSet<usize> = HashSet::new();
-        ends.insert(self.key());
+    fn possible_ends(self) -> Result<HashSet<ArenaNode<'a>>> {
+        let mut ends: HashSet<ArenaNode<'a>> = HashSet::new();
+        ends.insert(self);
 
         let mut cursor = self;
         while let Some(warp) = cursor.block_warp() {
@@ -678,7 +678,7 @@ impl<'a> ArenaNode<'a> {
             };
 
             // A cycle of jumps would never end; the set turns it into a stop.
-            if !ends.insert(target.key()) {
+            if !ends.insert(target) {
                 break;
             }
             cursor = target;
@@ -717,7 +717,7 @@ fn unwarp_loop<'a>(
     let last_is_unconditional = last_warp.is_unconditional_warp();
 
     if is_iterator {
-        if !last_is_unconditional || !last_warp.target(false).same_optional_as(Some(start)) {
+        if !last_is_unconditional || last_warp.target(false) != Some(start) {
             return Err(internal("an iterator loop does not jump back to its start"));
         }
 
@@ -756,7 +756,7 @@ fn unwarp_loop<'a>(
     }
 
     if is_numeric {
-        if !last_is_unconditional || !last_warp.target(false).same_optional_as(Some(start)) {
+        if !last_is_unconditional || last_warp.target(false) != Some(start) {
             return Err(internal("a numeric loop does not jump back to its start"));
         }
 
@@ -795,7 +795,7 @@ fn unwarp_loop<'a>(
     }
 
     if last_is_unconditional {
-        if !last_warp.target(false).same_optional_as(Some(start)) {
+        if last_warp.target(false) != Some(start) {
             return Err(internal("a loop does not jump back to its start"));
         }
 
@@ -814,7 +814,7 @@ fn unwarp_loop<'a>(
                     return false;
                 };
                 warp.is_jump()
-                    && warp.target(false).same_as(last)
+                    && warp.target(false) == Some(last)
                     && (body.len() <= 2
                         || body
                             .get(body.len() - 3)
@@ -919,7 +919,7 @@ fn unwarp_loop<'a>(
     if !last_warp.is_conditional_warp() {
         return Err(internal("a loop does not end with a jump or a branch"));
     }
-    if !last_warp.target(false).same_optional_as(Some(start)) {
+    if last_warp.target(false) != Some(start) {
         return Err(internal("a repeat loop does not branch back to its start"));
     }
 
@@ -1077,7 +1077,7 @@ fn fix_nested_ifs<'a>(
         let Some(warp) = block.block_warp() else {
             continue;
         };
-        if warp.target(false).same_as(start) {
+        if warp.target(false) == Some(start) {
             warp.borrow_mut().set_target(Some(last));
         }
     }
@@ -1116,7 +1116,7 @@ fn validate_loop_body<'a>(body: &[ArenaNode<'a>]) -> Result<()> {
             let target = borrowed
                 .target(false)
                 .ok_or_else(|| internal("a flow without a target"))?;
-            if !Some(target).same_optional_as(body.get(index + 1).copied()) {
+            if Some(target) != body.get(index + 1).copied() {
                 return Err(internal("a loop body does not flow on to the next block"));
             }
         }
@@ -1158,7 +1158,7 @@ fn validate_block_list<'a>(blocks: &[ArenaNode<'a>]) -> Result<()> {
             let target = borrowed
                 .target(false)
                 .ok_or_else(|| internal("a flow without a target"))?;
-            if !Some(target).same_optional_as(blocks.get(index + 1).copied()) {
+            if Some(target) != blocks.get(index + 1).copied() {
                 return Err(internal("a block does not flow on to the next block"));
             }
         }

@@ -181,7 +181,7 @@ struct Writer<'a, 'c> {
     options: &'c Options,
     queue: Vec<Command>,
     path: Vec<ArenaNode<'a>>,
-    skipped: Vec<HashSet<usize>>,
+    skipped: Vec<HashSet<ArenaNode<'a>>>,
     states: Vec<State<'a>>,
 }
 
@@ -236,7 +236,7 @@ impl<'a, 'c> Writer<'a, 'c> {
         self.skipped
             .last_mut()
             .expect("the skip stack is never empty")
-            .insert(node.key());
+            .insert(node);
     }
 
     /// Writes the text of a constant that stands for a name.
@@ -1148,7 +1148,7 @@ impl<'a, 'c> Writer<'a, 'c> {
             .skipped
             .last()
             .expect("the skip stack is never empty")
-            .contains(&node.key())
+            .contains(&node)
         {
             // A `nil` right after a comma is an empty slot in an argument
             // list, and those are written out.

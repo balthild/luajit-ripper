@@ -116,7 +116,7 @@ pub fn unwarp_expressions<'a>(
         }
 
         let endest_end = find_endest_end(&expressions);
-        if !endest_end.same_as(end) {
+        if endest_end != end {
             end_index = blocks
                 .iter()
                 .position(|item| *item == endest_end)
@@ -134,7 +134,7 @@ pub fn unwarp_expressions<'a>(
                 let mut missed = Vec::new();
                 for entry in &unused {
                     for index in start_index + 1..end_index.saturating_sub(1) {
-                        if index < blocks.len() && entry.block.same_as(blocks[index]) {
+                        if index < blocks.len() && entry.block == blocks[index] {
                             missed.push(entry.clone());
                             break;
                         }
@@ -296,12 +296,12 @@ fn find_expressions<'a>(
             if let Node::ConditionalWarp(inner) = &*borrowed {
                 Some((
                     inner.condition,
-                    inner.false_target.same_as(end),
+                    inner.false_target == Some(end),
                     inner.slot.map(i64::from),
                     inner.true_target,
                 ))
             } else {
-                if borrowed.is_jump() && block.same_as(start) && block.block_contents().is_empty() {
+                if borrowed.is_jump() && block == start && block.block_contents().is_empty() {
                     return Ok((Vec::new(), expressions));
                 }
                 None
@@ -355,18 +355,18 @@ fn find_expressions<'a>(
         if contents.is_empty() {
             continue;
         }
-        if !block.same_as(start) && contents.len() > 1 {
+        if block != start && contents.len() > 1 {
             return Ok((expressions, unused));
         }
 
         let assignment = *contents.last().expect("checked above");
         if !assignment.is_assignment() {
-            if block.same_as(start) {
+            if block == start {
                 continue;
             }
             if assignment.is_no_op() {
                 let target = block.block_warp().and_then(|warp| warp.target(true));
-                if !target.same_as(end) {
+                if target != Some(end) {
                     continue;
                 }
             }
@@ -378,7 +378,7 @@ fn find_expressions<'a>(
             _ => unreachable!(),
         };
         if destinations.len() != 1 {
-            if block.same_as(start) {
+            if block == start {
                 continue;
             }
             return Ok((expressions, unused));
@@ -389,14 +389,14 @@ fn find_expressions<'a>(
 
         let destination = destinations[0];
         let Some((kind, slot_number)) = identifier_of(destination) else {
-            if block.same_as(start) {
+            if block == start {
                 continue;
             }
             return Ok((expressions, unused));
         };
 
         if block.block_warp().is_conditional_warp() {
-            if block.same_as(start) {
+            if block == start {
                 continue;
             }
             return Ok((expressions, unused));
@@ -426,7 +426,7 @@ fn find_expressions<'a>(
                 return Ok((Vec::new(), expressions));
             }
         } else {
-            if block.same_as(start) {
+            if block == start {
                 return Err(internal("the first block of an expression has no value"));
             }
             return Ok((Vec::new(), expressions));
@@ -448,7 +448,7 @@ fn find_expressions<'a>(
             let block_warp = block.block_warp();
             let matching_end_warp = expressions.iter().any(|expression| {
                 match (expression.end.block_warp(), block_warp) {
-                    (Some(a), Some(b)) => a.same_as(b),
+                    (Some(a), Some(b)) => a == b,
                     _ => false,
                 }
             });
@@ -659,7 +659,7 @@ fn unwarp_expressions_pack<'a>(
     let lookup =
         |replacements: &[(ArenaNode<'a>, ArenaNode<'a>)], node: ArenaNode<'a>| -> ArenaNode<'a> {
             for (from, to) in replacements {
-                if (*from).same_as(node) {
+                if *from == node {
                     return *to;
                 }
             }
@@ -683,7 +683,7 @@ fn unwarp_expressions_pack<'a>(
         let before = blocks[..start_index].to_vec();
         let body = blocks[start_index + 1..end_index].to_vec();
 
-        if block.same_as(start) && block.block_warp().is_jump() {
+        if block == start && block.block_warp().is_jump() {
             skip_expression = true;
         }
 
@@ -740,11 +740,11 @@ fn unwarp_expressions_pack<'a>(
                 }
 
                 is_special = true;
-                let other_start = !b.same_as(start);
+                let other_start = b != start;
                 let nested = index > 0
                     && find_warps_to(&before, b).iter().any(|warp| {
                         let previous = blocks[index - 1].block_warp();
-                        !previous.same_as(*warp)
+                        previous != Some(*warp)
                     });
                 if other_start || nested {
                     skip_expression = true;
@@ -1185,7 +1185,7 @@ fn unwarp_expression<'a>(
                     None => break,
                 };
                 let next_target = next_warp.target(false);
-                if !next_target.same_optional_as(Some(target)) {
+                if next_target != Some(target) {
                     break;
                 }
 
@@ -1304,8 +1304,8 @@ fn unwarp_expression<'a>(
                     None => {
                         // The value is whichever constant the branch tests for.
                         let warp = last.block_warp();
-                        let goes_to_true =
-                            warp.and_then(|warp| warp.target(false)).same_as(true_end);
+                        let goes_to_true = true_end.is_some()
+                            && warp.and_then(|warp| warp.target(false)) == true_end;
                         ArenaNode::new_primitive(
                             alloc,
                             if goes_to_true {
@@ -1374,7 +1374,7 @@ fn get_operator<'a>(
                     Some(source) => source.is_unconditional_operator_true(alloc),
                     None => {
                         let target = warp.target(false);
-                        target.same_as(true_end)
+                        true_end.is_some() && target == true_end
                     }
                 }
             }
@@ -1558,20 +1558,20 @@ fn is_inverted<'a>(
 ) -> bool {
     match warp {
         Node::UnconditionalWarp(inner) => match (inner.target, end) {
-            (Some(target), Some(end)) => target.same_as(end),
+            (Some(target), Some(end)) => target == end,
             _ => false,
         },
         Node::ConditionalWarp(inner) => {
             if inner
                 .false_target
                 .zip(true_end)
-                .is_some_and(|(a, b)| a.same_as(b))
+                .is_some_and(|(a, b)| a == b)
             {
                 return true;
             }
 
             let goes_to_end = match (inner.false_target, end) {
-                (Some(target), Some(end)) => target.same_as(end),
+                (Some(target), Some(end)) => target == end,
                 _ => false,
             };
             if !goes_to_end {
