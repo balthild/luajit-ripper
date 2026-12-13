@@ -228,6 +228,7 @@ pub fn unwarp_chunk<'a>(
 
     Ok(())
 }
+
 /// Applies a step to every statement list of a function and renumbers the
 /// blocks afterwards, which may have moved.
 fn run_step<'a>(

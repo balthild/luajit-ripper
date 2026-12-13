@@ -197,7 +197,7 @@ impl<'a, 'c> Writer<'a, 'c> {
         }
     }
 
-    // MARK: queue rendering
+    // MARK: queue helpers
 
     fn start_statement(&mut self, statement: Statement) {
         self.state().current_statement = statement;

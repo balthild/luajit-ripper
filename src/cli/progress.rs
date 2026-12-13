@@ -53,7 +53,7 @@ impl Progress<io::Stderr> {
 impl<W: Write> Progress<W> {
     /// Writes the progress of `total` dumps to `out`.
     ///
-    /// `in_place` asks for each line to take the place of the one before it; a
+    /// `rewrite` asks for each line to take the place of the one before it; a
     /// sink that cannot show that, such as a test's buffer, is given `false`.
     pub fn new(out: W, rewrite: bool, total: usize) -> Progress<W> {
         Progress {

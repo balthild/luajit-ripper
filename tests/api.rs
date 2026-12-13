@@ -56,6 +56,7 @@ fn a_chunk_decompiles_to_source_that_compiles_again() {
         support::describe(&texts)
     );
 }
+
 /// Every fixture has to reach a fixed point under a round trip.
 ///
 /// `a_chunk_decompiles_to_source_that_compiles_again` only proves that the

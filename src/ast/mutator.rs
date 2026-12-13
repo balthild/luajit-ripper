@@ -183,8 +183,6 @@ fn fill_constructor<'a>(
     consumed
 }
 
-// MARK: warp helpers
-
 // MARK: swapping loop warps
 
 struct LoopWarpSwapper<'a> {

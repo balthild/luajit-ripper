@@ -5,10 +5,6 @@
 //! node from the outside lives in [`super::accessors`], what reads and replaces
 //! a node's list or block contents lives in [`super::traverse`], and the traits
 //! that put those methods on a node are gathered in [`super::ext`].
-//!
-//! The free functions of those two modules are re-exported here, so that
-//! `use crate::ast::nodes::*` still brings in the whole model along with the few
-//! helpers that are used as functions rather than as methods.
 
 use std::borrow::Cow;
 use std::cell::RefCell;

@@ -10,11 +10,13 @@
 //! marking it as a named local is what stops [`super::slotworks`] folding it
 //! into its one use.
 //!
-//! That names the register for the whole function, which only holds while it
-//! really contains one variable. LuaJIT closes a captured upvalue with `UCLO`
-//! before reusing its register, and that boundary cannot be recovered from the
-//! bytecode alone, so a register written more than once is left alone;
-//! telling those apart is what [`super::scopes`] is for.
+//! That names the register for the whole function when it only holds one
+//! variable. LuaJIT closes a captured upvalue with `UCLO` before reusing its
+//! register, so a register written across multiple `UCLO` boundaries is split
+//! into discrete live segments, and each segment gets its own name
+//! (`captured{level}_{slot}_{segment_index}`). If any single segment holds more
+//! than one write, the register is left alone so unrelated values are never
+//! conflated.
 
 use oxc_allocator::Allocator;
 

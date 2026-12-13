@@ -45,16 +45,16 @@ lua::writer::write_function -- Emits Lua source text
 ## Node Model (`src/ast/nodes.rs`, `src/ast/accessors.rs`)
 
 - All AST nodes are arena-allocated (`oxc_allocator::Allocator`).
-- Constructors live as associated functions on `Node`: `Node::emplace`, `Node::emplace_statements`,
-  `emplace_expressions`, `emplace_variables`, `emplace_identifiers`, `emplace_records`,
-  `emplace_primitive`. There are no free constructor functions.
+- Constructors live as associated functions on `ArenaNode`: `ArenaNode::new`,
+  `ArenaNode::new_statements`, `new_expressions`, `new_variables`, `new_identifiers`, `new_records`,
+  `new_primitive`. There are no free constructor functions.
 - `ArenaNode` is `struct { inner: &'a RefCell<Node<'a>> }`. Identity is `ArenaNode::key()`
   (`RefCell::as_ptr().addr()`).
 - `AsNode<'a>` returns `Option<impl Deref<Target = Node<'a>>>` and provides read-only traversal and
   predicate methods via blanket implementation.
-- Mutators are inherent `&mut self` methods on `Node`: `set_target`, `set_list_contents`,
-  `set_block_contents`, `set_block_warp`. Callers with `ArenaNode` write
-  `node.borrow_mut().set_...(..)`.
+- Mutators are inherent `&mut self` methods on `Node`: `set_target`, `list_set_contents`,
+  `block_set_contents`, `block_set_warp`. Callers with `ArenaNode` write
+  `node.borrow_mut().<mutator>(..)`.
 - `Block.meta.addr` must stay 0. `Node::addr()` feeds `locals::process_worthy_node`, which treats
   any node with an address as a statement boundary; giving blocks non-zero addresses shifts where
   locals are named.
