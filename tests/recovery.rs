@@ -156,7 +156,9 @@ fn a_cloned_graph_jumps_within_itself() {
     let copy = list.deep_clone(alloc);
 
     let copied = copy.list_contents();
-    let target = copied[0].block_warp().and_then(|warp| warp.target(true));
+    let target = copied[0]
+        .block_warp()
+        .and_then(|warp| warp.warp_target_or_end());
 
     let copied_second = target.expect("the copy keeps the jump");
     assert_eq!(

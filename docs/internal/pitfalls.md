@@ -51,9 +51,10 @@ development.
 
 ## Known Pitfalls
 
-- **`target(true)` accessor trap**: Calling `target(true)` on a `ConditionalWarp` returns
-  `false_target`, not the fallthrough branch. Always use `conditional_targets()` to read
-  `(true_target, false_target, slot)`.
+- **`warp_target()` on `ConditionalWarp` returns `false_target`**: Calling `warp_target()` or
+  `warp_target_or_end()` on a `ConditionalWarp` returns `false_target` (the jumping branch target),
+  not the fallthrough `true_target`. Always use `false_target()` or `conditional_targets()` when
+  reading a conditional branch specifically.
 - **`Block.meta.addr` must remain 0**: Giving blocks non-zero metadata addresses causes
   `locals::process_worthy_node` to treat block headers as statement boundaries, shifting where local
   declarations are emitted.

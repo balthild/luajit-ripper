@@ -1,10 +1,10 @@
 //! Reading a node from the outside.
 //!
-//! The kind of a node, its metadata, and [`NodeAccessorExt`], the trait that asks
-//! what a node is. It is written over [`AsNode`], which a [`Node`], a [`ArenaNode`]
-//! and an `Option` of either all answer, so that a caller can write
-//! `node.is_block()` whichever of the four it happens to hold, without a
-//! `map`/`is_some_and` chain around it.
+//! The kind of a node, its metadata, [`NodeKindExt`] predicates, and
+//! [`NodeAccessorExt`] structural accessors. Both traits are written over
+//! [`AsNode`], which a [`Node`], a [`ArenaNode`] and an `Option` of either all
+//! answer, so that a caller can write `node.is_block()` whichever of the four
+//! it happens to hold, without a `map`/`is_some_and` chain around it.
 
 use oxc_allocator::{Allocator, ArenaVec};
 
@@ -117,9 +117,9 @@ impl<'a> Node<'a> {
 /// A conditional branch is described by the block its *false* branch takes,
 /// because that is the one that jumps in the bytecode; the true branch falls
 /// through. An [`EndWarp`](Node::EndWarp) only knows where it would have gone,
-/// and is reported only when `allow_end` asks for it. Anything that is not a
-/// warp has no target.
-fn target_of<'a>(node: &Node<'a>, allow_end: bool) -> Option<ArenaNode<'a>> {
+/// and is reported only by [`NodeAccessorExt::warp_target_or_end`]. Anything
+/// that is not a warp has no target.
+fn warp_target_of<'a>(node: &Node<'a>, allow_end: bool) -> Option<ArenaNode<'a>> {
     match node {
         Node::ConditionalWarp(inner) => inner.false_target,
         Node::UnconditionalWarp(inner) => inner.target,
@@ -172,7 +172,7 @@ fn loop_targets_of<'a>(node: &Node<'a>) -> Option<(ArenaNode<'a>, Option<ArenaNo
 
 // MARK: predicates
 
-/// Writes the variant predicates of [`NodeAccessorExt`].
+/// Generates the variant predicates of [`NodeKindExt`].
 ///
 /// Each entry names its method and the variant it asks about, and the macro
 /// writes the method into the trait. Because the trait is filled in by a blanket
@@ -213,10 +213,10 @@ macro_rules! node_predicates {
         /// `Option` forms can be asked without an `is_some()` first.
         ///
         /// The trait is written over [`AsNode`], so a [`Node`], a `&Node`, a
-        /// [`ArenaNode`] and an `Option` of either all answer it. Asking a
+        /// [`ArenaNode`] and an `Option` of either all answer it. Asking an
         /// [`ArenaNode`] costs a borrow, which is taken and released inside the
         /// method.
-        pub trait NodeAccessorExt<'a>: AsNode<'a> {
+        pub trait NodeKindExt<'a>: AsNode<'a> {
             $(
                 $(#[$sdoc])*
                 fn $sname(&self) -> bool {
@@ -243,178 +243,189 @@ macro_rules! node_predicates {
                     }
                 }
             )*
-
-            /// The block a warp leads to.
-            ///
-            /// A conditional branch is described by the block its *false*
-            /// branch takes, because that is the one that jumps in the
-            /// bytecode; the true branch falls through. An
-            /// [`EndWarp`](Node::EndWarp) only knows where it would have gone,
-            /// and is reported only when `allow_end` asks for it. Anything that
-            /// is not a warp has no target.
-            fn target(&self, allow_end: bool) -> Option<ArenaNode<'a>> {
-                target_of(self.as_node().as_deref()?, allow_end)
-            }
-
-            /// The kind and target of an unconditional warp, if that is what
-            /// this is.
-            ///
-            /// The kind tells a jump apart from a fallthrough, which is what
-            /// decides whether the block can be looked through or has to be
-            /// kept.
-            fn jump_of(&self) -> Option<(UnconditionalWarpKind, Option<ArenaNode<'a>>)> {
-                jump_of_node(self.as_node().as_deref()?)
-            }
-
-            /// The two targets of a conditional branch, and the register its
-            /// condition was computed into.
-            ///
-            /// The register is `None` for a comparison, which leaves the
-            /// condition in no register at all; the passes use the distinction
-            /// to tell a condition that was materialised into a slot from one
-            /// that was not.
-            fn conditional_targets(
-                &self,
-            ) -> Option<(Option<ArenaNode<'a>>, Option<ArenaNode<'a>>, Option<u32>)> {
-                conditional_targets_of(self.as_node().as_deref()?)
-            }
-
-            /// The loop body and way out of an iterator or numeric loop warp.
-            ///
-            /// A loop head without a body is not reported at all, so the caller
-            /// gets the pair it needs or nothing.
-            fn loop_targets(&self) -> Option<(ArenaNode<'a>, Option<ArenaNode<'a>>)> {
-                loop_targets_of(self.as_node().as_deref()?)
-            }
-
-            /// Whether a pass gave up on the node.
-            fn has_error(&self) -> bool {
-                self.as_node().as_deref().is_some_and(node_has_error)
-            }
-
-            /// Whether the node's function could not be decompiled.
-            fn has_failure(&self) -> bool {
-                self.as_node().as_deref().is_some_and(node_has_failure)
-            }
-
-            /// Whether the decompiler had to give up on the node, wholly or in
-            /// part.
-            fn has_recovery(&self) -> bool {
-                self.as_node().as_deref().is_some_and(node_has_recovery)
-            }
-
-            /// The register an identifier names, if this node is one.
-            fn identifier_slot(&self) -> Option<u32> {
-                self.as_node()
-                    .as_deref()?
-                    .identifier()
-                    .map(|identifier| identifier.slot)
-            }
-
-            /// What an identifier refers to, if this node is one.
-            fn identifier_kind(&self) -> Option<IdentifierKind> {
-                self.as_node()
-                    .as_deref()?
-                    .identifier()
-                    .map(|identifier| identifier.kind)
-            }
-
-            /// The kind and register of an identifier, if this node is one.
-            fn identifier_kind_and_slot(&self) -> Option<(IdentifierKind, u32)> {
-                self.as_node()
-                    .as_deref()?
-                    .identifier()
-                    .map(|identifier| (identifier.kind, identifier.slot))
-            }
-
-            /// The register of an identifier that still stands for a register.
-            ///
-            /// This is `None` once the slot handling passes have given the
-            /// reference a name, which is what the passes are waiting for: an
-            /// unnamed register is one they still have to resolve.
-            fn unnamed_slot(&self) -> Option<u32> {
-                self.identifier_kind_and_slot()
-                    .filter(|(kind, _)| *kind == IdentifierKind::Slot)
-                    .map(|(_, slot)| slot)
-            }
-
-            /// The id of the assignment an identifier came from, if it has one.
-            fn identifier_id(&self) -> Option<u32> {
-                self.as_node()
-                    .as_deref()?
-                    .identifier()
-                    .and_then(|identifier| identifier.id)
-            }
-
-            /// The ids an identifier may refer to, when one could not be pinned
-            /// down.
-            ///
-            /// A node that is not an identifier has none, so the answer is an
-            /// empty vector rather than `None`.
-            fn identifier_possible_ids(&self) -> Vec<u32> {
-                self.as_node()
-                    .as_deref()
-                    .and_then(Node::identifier)
-                    .map(|identifier| identifier.possible_ids.iter().copied().collect())
-                    .unwrap_or_default()
-            }
-
-            /// The name of an identifier, once one is known.
-            fn identifier_name(&self) -> Option<&'a str> {
-                self.as_node()
-                    .as_deref()?
-                    .identifier()
-                    .and_then(|identifier| identifier.name)
-            }
-
-            /// The address of the statement a node belongs to, if one is known.
-            ///
-            /// A statement knows its own address, but an expression only knows
-            /// the address of the statement it belongs to, so the few node kinds
-            /// that can hold an expression are looked through to find it. ljd
-            /// does the same.
-            fn find_addr(&self) -> Option<u32> {
-                let node = self.as_node();
-                let node = node.as_deref()?;
-
-                if let Some(addr) = node.addr() {
-                    return Some(addr);
-                }
-
-                let (first, second) = match node {
-                    Node::Assignment(inner) => (inner.destinations.list_first(), None),
-                    Node::If(inner) => (Some(inner.expression), None),
-                    Node::UnaryOperator(inner) => (Some(inner.operand), None),
-                    Node::BinaryOperator(inner) => (Some(inner.left), Some(inner.right)),
-                    _ => (None, None),
-                };
-
-                first
-                    .and_then(|node| node.find_addr())
-                    .or_else(|| second.and_then(|node| node.find_addr()))
-            }
-
-            /// Whether this is one of the lists the slot passes walk.
-            ///
-            /// This is [`Node::list`] without a table constructor's records: a
-            /// record's key and value are reached through the record, so the
-            /// records list is never the node those passes rewrite.
-            fn is_slot_list(&self) -> bool {
-                matches!(
-                    self.as_node().as_deref(),
-                    Some(
-                        Node::Variables(_)
-                            | Node::Identifiers(_)
-                            | Node::Expressions(_)
-                            | Node::Statements(_)
-                    )
-                )
-            }
         }
 
-        impl<'a, T: AsNode<'a>> NodeAccessorExt<'a> for T {}
+        impl<'a, T: AsNode<'a>> NodeKindExt<'a> for T {}
     };
 }
+
+/// Structural accessors and metadata queries over anything that may hold a node.
+pub trait NodeAccessorExt<'a>: AsNode<'a> {
+    /// The block a warp leads to, ignoring [`EndWarp`](Node::EndWarp).
+    ///
+    /// A conditional branch returns its *false* branch, because that is the one
+    /// that jumps in the bytecode; use [`false_target`](Self::false_target) or
+    /// [`conditional_targets`](Self::conditional_targets) when reading a
+    /// conditional warp specifically. Anything that is not a warp has no target.
+    fn warp_target(&self) -> Option<ArenaNode<'a>> {
+        warp_target_of(self.as_node().as_deref()?, false)
+    }
+
+    /// The block a warp leads to, including what an [`EndWarp`](Node::EndWarp)
+    /// would have jumped to before the region was closed off.
+    fn warp_target_or_end(&self) -> Option<ArenaNode<'a>> {
+        warp_target_of(self.as_node().as_deref()?, true)
+    }
+
+    /// The `false` target of a conditional branch, if this is one.
+    fn false_target(&self) -> Option<ArenaNode<'a>> {
+        match self.as_node().as_deref() {
+            Some(Node::ConditionalWarp(inner)) => inner.false_target,
+            _ => None,
+        }
+    }
+
+    /// The kind and target of an unconditional warp, if that is what this is.
+    ///
+    /// The kind tells a jump apart from a fallthrough, which is what decides
+    /// whether the block can be looked through or has to be kept.
+    fn jump_of(&self) -> Option<(UnconditionalWarpKind, Option<ArenaNode<'a>>)> {
+        jump_of_node(self.as_node().as_deref()?)
+    }
+
+    /// The two targets of a conditional branch, and the register its condition
+    /// was computed into.
+    ///
+    /// The register is `None` for a comparison, which leaves the condition in
+    /// no register at all; the passes use the distinction to tell a condition
+    /// that was materialized into a slot from one that was not.
+    fn conditional_targets(
+        &self,
+    ) -> Option<(Option<ArenaNode<'a>>, Option<ArenaNode<'a>>, Option<u32>)> {
+        conditional_targets_of(self.as_node().as_deref()?)
+    }
+
+    /// The loop body and way out of an iterator or numeric loop warp.
+    ///
+    /// A loop head without a body is not reported at all, so the caller gets
+    /// the pair it needs or nothing.
+    fn loop_targets(&self) -> Option<(ArenaNode<'a>, Option<ArenaNode<'a>>)> {
+        loop_targets_of(self.as_node().as_deref()?)
+    }
+
+    /// Whether a pass gave up on the node.
+    fn has_error(&self) -> bool {
+        self.as_node().as_deref().is_some_and(node_has_error)
+    }
+
+    /// Whether the node's function could not be decompiled.
+    fn has_failure(&self) -> bool {
+        self.as_node().as_deref().is_some_and(node_has_failure)
+    }
+
+    /// Whether the decompiler had to give up on the node, wholly or in part.
+    fn has_recovery(&self) -> bool {
+        self.as_node().as_deref().is_some_and(node_has_recovery)
+    }
+
+    /// The register an identifier names, if this node is one.
+    fn identifier_slot(&self) -> Option<u32> {
+        self.as_node()
+            .as_deref()?
+            .identifier()
+            .map(|identifier| identifier.slot)
+    }
+
+    /// What an identifier refers to, if this node is one.
+    fn identifier_kind(&self) -> Option<IdentifierKind> {
+        self.as_node()
+            .as_deref()?
+            .identifier()
+            .map(|identifier| identifier.kind)
+    }
+
+    /// The kind and register of an identifier, if this node is one.
+    fn identifier_kind_and_slot(&self) -> Option<(IdentifierKind, u32)> {
+        self.as_node()
+            .as_deref()?
+            .identifier()
+            .map(|identifier| (identifier.kind, identifier.slot))
+    }
+
+    /// The register of an identifier that still stands for a register.
+    ///
+    /// This is `None` once the slot handling passes have given the reference a
+    /// name, which is what the passes are waiting for: an unnamed register is
+    /// one they still have to resolve.
+    fn unnamed_slot(&self) -> Option<u32> {
+        self.identifier_kind_and_slot()
+            .filter(|(kind, _)| *kind == IdentifierKind::Slot)
+            .map(|(_, slot)| slot)
+    }
+
+    /// The id of the assignment an identifier came from, if it has one.
+    fn identifier_id(&self) -> Option<u32> {
+        self.as_node()
+            .as_deref()?
+            .identifier()
+            .and_then(|identifier| identifier.id)
+    }
+
+    /// The ids an identifier may refer to, when one could not be pinned down.
+    ///
+    /// A node that is not an identifier has none, so the answer is an empty
+    /// vector rather than `None`.
+    fn identifier_possible_ids(&self) -> Vec<u32> {
+        self.as_node()
+            .as_deref()
+            .and_then(Node::identifier)
+            .map(|identifier| identifier.possible_ids.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The name of an identifier, once one is known.
+    fn identifier_name(&self) -> Option<&'a str> {
+        self.as_node()
+            .as_deref()?
+            .identifier()
+            .and_then(|identifier| identifier.name)
+    }
+
+    /// The address of the statement a node belongs to, if one is known.
+    ///
+    /// A statement knows its own address, but an expression only knows the
+    /// address of the statement it belongs to, so the few node kinds that can
+    /// hold an expression are looked through to find it. ljd does the same.
+    fn find_addr(&self) -> Option<u32> {
+        let node = self.as_node();
+        let node = node.as_deref()?;
+
+        if let Some(addr) = node.addr() {
+            return Some(addr);
+        }
+
+        let (first, second) = match node {
+            Node::Assignment(inner) => (inner.destinations.list_first(), None),
+            Node::If(inner) => (Some(inner.expression), None),
+            Node::UnaryOperator(inner) => (Some(inner.operand), None),
+            Node::BinaryOperator(inner) => (Some(inner.left), Some(inner.right)),
+            _ => (None, None),
+        };
+
+        first
+            .and_then(|node| node.find_addr())
+            .or_else(|| second.and_then(|node| node.find_addr()))
+    }
+
+    /// Whether this is one of the lists the slot passes walk.
+    ///
+    /// This is [`Node::list`] without a table constructor's records: a
+    /// record's key and value are reached through the record, so the records
+    /// list is never the node those passes rewrite.
+    fn is_slot_list(&self) -> bool {
+        matches!(
+            self.as_node().as_deref(),
+            Some(
+                Node::Variables(_)
+                    | Node::Identifiers(_)
+                    | Node::Expressions(_)
+                    | Node::Statements(_)
+            )
+        )
+    }
+}
+
+impl<'a, T: AsNode<'a>> NodeAccessorExt<'a> for T {}
 
 node_predicates! {
     payloads: {
@@ -500,6 +511,10 @@ node_predicates! {
         is_flow => Node::UnconditionalWarp(inner) if inner.kind == UnconditionalWarpKind::Flow,
         /// Whether a warp is an unconditional jump somewhere else.
         is_jump => Node::UnconditionalWarp(inner) if inner.kind == UnconditionalWarpKind::Jump,
+        /// Whether a node is a placeholder for an empty branch the compiler left
+        /// behind, rather than an empty statement. Only the builder marks these;
+        /// anything else is real and must be kept.
+        is_placeholder_no_op => Node::NoOp(inner) if inner.is_placeholder,
     },
 }
 
@@ -739,44 +754,46 @@ mod tests {
         let target = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
         let jump = warp(alloc, UnconditionalWarpKind::Jump);
 
-        assert!(jump.target(false).is_none());
+        assert!(jump.warp_target().is_none());
         jump.borrow_mut().set_target(Some(target));
-        assert_eq!(jump.target(false), Some(target));
+        assert_eq!(jump.warp_target(), Some(target));
 
         // A node that is not a warp has no target and quietly ignores one.
         let primitive = ArenaNode::new_primitive(alloc, PrimitiveKind::True);
-        assert!(primitive.target(false).is_none());
+        assert!(primitive.warp_target().is_none());
         primitive.borrow_mut().set_target(Some(target));
     }
 
     #[test]
     fn an_end_warp_needs_to_be_asked_for() {
         let alloc = &Allocator::new();
+        let target = ArenaNode::new_primitive(alloc, PrimitiveKind::Nil);
         let end = ArenaNode::new(
             alloc,
             Node::EndWarp(ArenaBox::new_in(
                 EndWarp {
-                    target: None,
+                    target: Some(target),
                     meta: Meta::default(),
                 },
                 &alloc,
             )),
         );
-        assert!(end.target(false).is_none());
-        assert!(end.target(true).is_none());
+        assert!(end.warp_target().is_none());
+        assert_eq!(end.warp_target_or_end(), Some(target));
         assert!(end.is_end_warp());
     }
 
     #[test]
     fn a_conditional_reports_both_branches() {
         let alloc = &Allocator::new();
+        let false_branch = ArenaNode::new_primitive(alloc, PrimitiveKind::False);
         let node = ArenaNode::new(
             alloc,
             Node::ConditionalWarp(ArenaBox::new_in(
                 ConditionalWarp {
                     condition: None,
                     true_target: None,
-                    false_target: None,
+                    false_target: Some(false_branch),
                     slot: Some(3),
                     meta: Meta::default(),
                 },
@@ -784,12 +801,14 @@ mod tests {
             )),
         );
 
-        // A branch is described by its false target, so that is what `target`
-        // reports, while `conditional_targets` hands over the pair.
-        assert!(node.target(false).is_none());
+        // A branch is described by its false target, so that is what
+        // `warp_target` and `false_target` report, while `conditional_targets`
+        // hands over the pair.
+        assert_eq!(node.warp_target(), Some(false_branch));
+        assert_eq!(node.false_target(), Some(false_branch));
         let (true_target, false_target, slot) = node.conditional_targets().unwrap();
         assert!(true_target.is_none());
-        assert!(false_target.is_none());
+        assert_eq!(false_target, Some(false_branch));
         assert_eq!(slot, Some(3));
         assert!(node.jump_of().is_none());
         assert!(!node.is_flow());

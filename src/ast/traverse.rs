@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use oxc_allocator::{Allocator, ArenaBox, ArenaVec};
 
-use super::accessors::NodeAccessorExt;
+use super::accessors::{NodeAccessorExt, NodeKindExt};
 use super::nodes::*;
 
 // MARK: children
@@ -727,7 +727,7 @@ impl<'a> Node<'a> {
         let target = if force_no_target {
             None
         } else {
-            self.block_warp().and_then(|warp| warp.target(true))
+            self.block_warp().and_then(|warp| warp.warp_target_or_end())
         };
 
         let end = ArenaNode::new(
@@ -892,14 +892,6 @@ pub trait NodeBlockExt<'a>: AsNode<'a> {
     fn block_is_loop(&self) -> bool {
         let node = self.as_node();
         matches!(node.as_deref(), Some(Node::Block(inner)) if inner.is_loop)
-    }
-
-    /// Whether a node is a placeholder for an empty branch the compiler left
-    /// behind, rather than an empty statement. Only the builder marks these;
-    /// anything else is real and must be kept.
-    fn is_placeholder_no_op(&self) -> bool {
-        let node = self.as_node();
-        matches!(node.as_deref(), Some(Node::NoOp(inner)) if inner.is_placeholder)
     }
 }
 

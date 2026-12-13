@@ -10,6 +10,6 @@
 //! [`AsNode`] comes along: it is what the traits are written over, so a caller
 //! that names one of them in a bound needs it too.
 
-pub use crate::ast::accessors::NodeAccessorExt;
+pub use crate::ast::accessors::{NodeAccessorExt, NodeKindExt};
 pub use crate::ast::nodes::AsNode;
 pub use crate::ast::traverse::{NodeBlockExt, NodeListExt};

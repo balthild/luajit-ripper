@@ -194,7 +194,7 @@ fn find_all_loops<'a>(
                 continue;
             }
 
-            let Some(start) = warp.target(false) else {
+            let Some(start) = warp.warp_target() else {
                 return Err(internal("a jump without a target"));
             };
 
@@ -226,7 +226,7 @@ fn find_all_loops<'a>(
         } else if repeat_until {
             // The warp is a branch here, and a branch is described by where its
             // false side goes.
-            let Some(false_target) = warp.target(false) else {
+            let Some(false_target) = warp.false_target() else {
                 i += 1;
                 continue;
             };
@@ -255,7 +255,7 @@ fn find_all_loops<'a>(
                     break;
                 }
 
-                let Some(target) = warp.target(false) else {
+                let Some(target) = warp.warp_target() else {
                     break;
                 };
                 if target.block_index() < block.block_index() {
@@ -322,7 +322,7 @@ fn cleanup_breaks_and_if_ends<'a>(
             if !warp.is_unconditional_warp() {
                 return Err(internal("a loop does not end with a jump"));
             }
-            if warp.target(false) != Some(*start) {
+            if warp.warp_target() != Some(*start) {
                 return Err(internal("a loop back edge does not reach its start"));
             }
 
@@ -365,7 +365,7 @@ fn cleanup_breaks_and_if_ends<'a>(
                 if !last_warp.is_unconditional_warp() {
                     return Err(internal("a loop end without a jump"));
                 }
-                if last_warp.target(false) != Some(*start) {
+                if last_warp.warp_target() != Some(*start) {
                     return Err(internal("a loop end does not jump back"));
                 }
 
@@ -515,7 +515,7 @@ fn unwarp_breaks<'a>(
             continue;
         }
 
-        let Some(target) = warp.target(false) else {
+        let Some(target) = warp.warp_target() else {
             return Err(internal("a jump without a target"));
         };
         if blocks_set.contains(&target) {
@@ -599,7 +599,7 @@ fn unwarp_breaks<'a>(
                 continue;
             }
 
-            let Some(target) = warp.target(false) else {
+            let Some(target) = warp.false_target() else {
                 return Err(internal("a branch without a target"));
             };
             target
@@ -671,7 +671,7 @@ impl<'a> ArenaNode<'a> {
                 if !borrowed.is_jump() {
                     break;
                 }
-                borrowed.target(false)
+                borrowed.warp_target()
             };
             let Some(target) = target else {
                 break;
@@ -717,7 +717,7 @@ fn unwarp_loop<'a>(
     let last_is_unconditional = last_warp.is_unconditional_warp();
 
     if is_iterator {
-        if !last_is_unconditional || last_warp.target(false) != Some(start) {
+        if !last_is_unconditional || last_warp.warp_target() != Some(start) {
             return Err(internal("an iterator loop does not jump back to its start"));
         }
 
@@ -756,7 +756,7 @@ fn unwarp_loop<'a>(
     }
 
     if is_numeric {
-        if !last_is_unconditional || last_warp.target(false) != Some(start) {
+        if !last_is_unconditional || last_warp.warp_target() != Some(start) {
             return Err(internal("a numeric loop does not jump back to its start"));
         }
 
@@ -795,7 +795,7 @@ fn unwarp_loop<'a>(
     }
 
     if last_is_unconditional {
-        if last_warp.target(false) != Some(start) {
+        if last_warp.warp_target() != Some(start) {
             return Err(internal("a loop does not jump back to its start"));
         }
 
@@ -814,7 +814,7 @@ fn unwarp_loop<'a>(
                     return false;
                 };
                 warp.is_jump()
-                    && warp.target(false) == Some(last)
+                    && warp.warp_target() == Some(last)
                     && (body.len() <= 2
                         || body
                             .get(body.len() - 3)
@@ -919,7 +919,7 @@ fn unwarp_loop<'a>(
     if !last_warp.is_conditional_warp() {
         return Err(internal("a loop does not end with a jump or a branch"));
     }
-    if last_warp.target(false) != Some(start) {
+    if last_warp.false_target() != Some(start) {
         return Err(internal("a repeat loop does not branch back to its start"));
     }
 
@@ -1077,7 +1077,7 @@ fn fix_nested_ifs<'a>(
         let Some(warp) = block.block_warp() else {
             continue;
         };
-        if warp.target(false) == Some(start) {
+        if warp.warp_target() == Some(start) {
             warp.borrow_mut().set_target(Some(last));
         }
     }
@@ -1095,7 +1095,7 @@ fn fix_expression<'a>(blocks: &[ArenaNode<'a>], start: ArenaNode<'a>, end: Arena
         let Some(warp) = block.block_warp() else {
             continue;
         };
-        let target = warp.target(false);
+        let target = warp.warp_target();
         if target.is_some_and(|target| target.block_index() < start.block_index()) {
             warp.borrow_mut().set_target(Some(end));
         }
@@ -1114,7 +1114,7 @@ fn validate_loop_body<'a>(body: &[ArenaNode<'a>]) -> Result<()> {
 
         if borrowed.is_flow() {
             let target = borrowed
-                .target(false)
+                .warp_target()
                 .ok_or_else(|| internal("a flow without a target"))?;
             if Some(target) != body.get(index + 1).copied() {
                 return Err(internal("a loop body does not flow on to the next block"));
@@ -1156,7 +1156,7 @@ fn validate_block_list<'a>(blocks: &[ArenaNode<'a>]) -> Result<()> {
 
         if borrowed.is_flow() {
             let target = borrowed
-                .target(false)
+                .warp_target()
                 .ok_or_else(|| internal("a flow without a target"))?;
             if Some(target) != blocks.get(index + 1).copied() {
                 return Err(internal("a block does not flow on to the next block"));
@@ -1175,7 +1175,7 @@ fn validate_block_list<'a>(blocks: &[ArenaNode<'a>]) -> Result<()> {
                 }
             }
             _ => {
-                if let Some(target) = borrowed.target(true)
+                if let Some(target) = borrowed.warp_target_or_end()
                     && !blocks.contains(&target)
                 {
                     return Err(internal("a warp leaves the statement list"));

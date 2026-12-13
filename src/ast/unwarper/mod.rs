@@ -335,7 +335,7 @@ fn find_branching_end<'a>(
         let Some(warp) = block.block_warp() else {
             continue;
         };
-        let target = warp.target(true);
+        let target = warp.warp_target_or_end();
 
         let Some(target) = target else {
             return Some(*block);
@@ -587,7 +587,7 @@ pub fn glue_flows<'a>(alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> {
                 return Err(internal("control flow that could not be structured"));
             }
             let target = warp
-                .target(false)
+                .warp_target()
                 .ok_or_else(|| internal("flow warp without a target"))?;
             if target != blocks[index + 1] {
                 return Err(internal("fallthrough edge that skips a block"));

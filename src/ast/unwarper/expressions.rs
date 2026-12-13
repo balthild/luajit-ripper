@@ -365,7 +365,9 @@ fn find_expressions<'a>(
                 continue;
             }
             if assignment.is_no_op() {
-                let target = block.block_warp().and_then(|warp| warp.target(true));
+                let target = block
+                    .block_warp()
+                    .and_then(|warp| warp.warp_target_or_end());
                 if target != Some(end) {
                     continue;
                 }
@@ -846,7 +848,7 @@ fn unwarp_expressions_pack<'a>(
             let jumps_into_body = preceding
                 .block_warp()
                 .filter(|warp| warp.is_unconditional_warp())
-                .and_then(|warp| warp.target(false))
+                .and_then(|warp| warp.warp_target())
                 .and_then(|target| blocks.iter().position(|item| *item == target))
                 .is_some_and(|index| index > start_index && index + 1 < end_index);
             if jumps_into_body {
@@ -1141,7 +1143,7 @@ fn unwarp_expression<'a>(
             .block_warp()
             .ok_or_else(|| internal("a block without a warp in an expression"))?;
         let target = warp
-            .target(false)
+            .warp_target()
             .ok_or_else(|| internal("a warp without a target in an expression"))?;
 
         let subexpression: Vec<ArenaNode<'a>> = if target.block_index() < terminator_index {
@@ -1165,7 +1167,7 @@ fn unwarp_expression<'a>(
                 .block_warp()
                 .ok_or_else(|| internal("a block without a warp in an expression"))?;
             let last_block_target = last_block_warp
-                .target(false)
+                .warp_target()
                 .ok_or_else(|| internal("a warp without a target in an expression"))?;
 
             if last_block_target.block_index() < terminator_index {
@@ -1184,7 +1186,7 @@ fn unwarp_expression<'a>(
                     Some(next_warp) => next_warp,
                     None => break,
                 };
-                let next_target = next_warp.target(false);
+                let next_target = next_warp.warp_target();
                 if next_target != Some(target) {
                     break;
                 }
@@ -1305,7 +1307,7 @@ fn unwarp_expression<'a>(
                         // The value is whichever constant the branch tests for.
                         let warp = last.block_warp();
                         let goes_to_true = true_end.is_some()
-                            && warp.and_then(|warp| warp.target(false)) == true_end;
+                            && warp.and_then(|warp| warp.warp_target()) == true_end;
                         ArenaNode::new_primitive(
                             alloc,
                             if goes_to_true {
@@ -1373,7 +1375,7 @@ fn get_operator<'a>(
                 match operator_source {
                     Some(source) => source.is_unconditional_operator_true(alloc),
                     None => {
-                        let target = warp.target(false);
+                        let target = warp.warp_target();
                         true_end.is_some() && target == true_end
                     }
                 }
@@ -1522,7 +1524,7 @@ fn compile_subexpression<'a>(
 
     let (sub_true, sub_false) = if warp.is_unconditional_warp() {
         let target = warp
-            .target(false)
+            .warp_target()
             .ok_or_else(|| internal("a warp without a target in an expression"))?;
         if operator == BinaryOperatorKind::LogicalOr {
             (target, next_block)

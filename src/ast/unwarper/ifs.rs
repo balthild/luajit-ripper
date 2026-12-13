@@ -75,7 +75,7 @@ fn unwarp_if_region<'a>(
                 && start.block_contents().len() == 1
                 && start.block_contents()[0].is_placeholder_no_op()
             {
-                if let Some(target) = start.block_warp().and_then(|warp| warp.target(false)) {
+                if let Some(target) = start.block_warp().and_then(|warp| warp.warp_target()) {
                     start.borrow_mut().block_set_flow_to(alloc, target);
                     start.borrow_mut().block_set_contents(alloc, []);
                 }
@@ -126,7 +126,7 @@ fn unwarp_if_region<'a>(
         if is_end
             && body.len() == 1
             && body[0].block_contents().is_empty()
-            && start.block_warp().target(true) == body[0].block_warp().target(true)
+            && start.block_warp().warp_target_or_end() == body[0].block_warp().warp_target_or_end()
         {
             abort_loop = true;
         }
@@ -235,7 +235,7 @@ fn unwarp_if_statement<'a>(
     let falls_into_false = then_out
         .as_ref()
         .filter(|warp| warp.is_unconditional_warp())
-        .and_then(|warp| warp.target(false))
+        .and_then(|warp| warp.warp_target())
         == Some(false_target);
     let falls_into_end = then_out.as_ref().is_end_warp();
     let false_is_join = else_start_index == Some(body.len().saturating_sub(1))
@@ -291,7 +291,8 @@ fn unwarp_if_statement<'a>(
         let then_is_empty = then_blocks.len() == 1
             && then_blocks[0].block_contents().len() == 1
             && then_blocks[0].block_contents()[0].is_no_op();
-        let targets_match = then_warp_out.target(true) == else_warp_out.target(true);
+        let targets_match =
+            then_warp_out.warp_target_or_end() == else_warp_out.warp_target_or_end();
 
         let invert_branches = targets_match
             && then_is_empty
@@ -386,7 +387,7 @@ fn extract_if_expression<'a>(
         if !borrowed.is_jump() {
             continue;
         }
-        let Some(target) = borrowed.target(false) else {
+        let Some(target) = borrowed.warp_target() else {
             continue;
         };
         if target != end && target != topmost_end {
@@ -432,7 +433,7 @@ fn search_expression_end<'a>(
         let Some(warp) = block.block_warp() else {
             continue;
         };
-        let Some(target) = warp.target(true) else {
+        let Some(target) = warp.warp_target_or_end() else {
             continue;
         };
         if !falses.contains(&target) {
@@ -459,7 +460,9 @@ fn search_expression_end<'a>(
         _ => {
             let mut joined: Option<ArenaNode<'a>> = None;
             for block in expression {
-                let target = block.block_warp().and_then(|warp| warp.target(true));
+                let target = block
+                    .block_warp()
+                    .and_then(|warp| warp.warp_target_or_end());
                 match (joined, target) {
                     (None, Some(target)) => joined = Some(target),
                     (Some(current), Some(target)) if current == target => {}

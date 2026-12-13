@@ -50,8 +50,9 @@ lua::writer::write_function -- Emits Lua source text
   `new_primitive`. There are no free constructor functions.
 - `ArenaNode` is `struct { inner: &'a RefCell<Node<'a>> }`. Identity is `ArenaNode::key()`
   (`RefCell::as_ptr().addr()`).
-- `AsNode<'a>` returns `Option<impl Deref<Target = Node<'a>>>` and provides read-only traversal and
-  predicate methods via blanket implementation.
+- `AsNode<'a>` returns `Option<impl Deref<Target = Node<'a>>>` and provides read-only variant
+  predicates (`NodeKindExt`), structural/metadata accessors (`NodeAccessorExt`), and list/block
+  accessors (`NodeListExt`, `NodeBlockExt`) via blanket implementations.
 - Mutators are inherent `&mut self` methods on `Node`: `set_target`, `list_set_contents`,
   `block_set_contents`, `block_set_warp`. Callers with `ArenaNode` write
   `node.borrow_mut().<mutator>(..)`.
@@ -64,8 +65,8 @@ lua::writer::write_function -- Emits Lua source text
 Every block ends with an optional warp node representing control flow:
 
 - `ConditionalWarp`: Branch with condition, `true_target` (fallthrough), and `false_target` (jump).
-  Note: `target(true)` returns `false_target` for historical reasons; use `conditional_targets()` to
-  read both arms unambiguously.
+  `warp_target()` / `warp_target_or_end()` return `false_target` (the jumping branch target); use
+  `false_target()` or `conditional_targets()` to read conditional branch targets explicitly.
 - `UnconditionalWarp`: Unconditional transfer with `kind: Flow` (fallthrough to contiguous next
   block) or `kind: Jump` (target-directed jump). Also carries optional `uclo_base` for closures.
 - `EndWarp`: Block terminates control flow without outgoing edge.
