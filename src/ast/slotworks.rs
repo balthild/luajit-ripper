@@ -54,8 +54,6 @@ pub struct Options {
     pub identify_slots: bool,
     /// Insert only where the value is known to still be valid.
     pub safe_mode: bool,
-    /// The tree has already been unwarped, so it has no control flow graph.
-    pub unwarped: bool,
 }
 
 impl Default for Options {
@@ -64,7 +62,6 @@ impl Default for Options {
             ignore_ambiguous: true,
             identify_slots: false,
             safe_mode: true,
-            unwarped: false,
         }
     }
 }
@@ -79,13 +76,11 @@ pub fn eliminate_temporary<'a>(
 
     eliminate_multres(root, &mut invalidated)?;
 
-    let mut slots = collect_slots(alloc, root, options.identify_slots, options.unwarped);
+    let mut slots = collect_slots(alloc, root, options.identify_slots);
     sort_slots(&mut slots);
-    eliminate_collected(alloc, root, slots, options, &mut invalidated)?;
+    eliminate_collected(alloc, slots, options, &mut invalidated)?;
 
-    if !options.unwarped {
-        cleanup_invalid_nodes(root, &invalidated);
-    }
+    cleanup_invalid_nodes(root, &invalidated);
 
     Ok(())
 }
@@ -365,17 +360,11 @@ struct SlotsCollector<'a> {
     skip: Option<ArenaNode<'a>>,
     next_slot_id: u32,
     identify: bool,
-    unwarped: bool,
     slots: Vec<Info<'a>>,
 }
 
 impl<'a> SlotsCollector<'a> {
-    fn run(
-        alloc: &'a Allocator,
-        root: ArenaNode<'a>,
-        identify: bool,
-        unwarped: bool,
-    ) -> Vec<Info<'a>> {
+    fn run(alloc: &'a Allocator, root: ArenaNode<'a>, identify: bool) -> Vec<Info<'a>> {
         let mut collector = SlotsCollector {
             alloc,
             states: vec![CollectorState::new()],
@@ -383,7 +372,6 @@ impl<'a> SlotsCollector<'a> {
             skip: None,
             next_slot_id: 0,
             identify,
-            unwarped,
             slots: Vec::new(),
         };
         root.traverse(&mut collector);
@@ -692,14 +680,6 @@ impl<'a> Visitor<'a> for SlotsCollector<'a> {
             }
             Node::FunctionDefinition(_) => {
                 drop(borrowed);
-                // An unwarped tree has no blocks to end a register's life, so
-                // anything still live is committed when its function ends.
-                if self.unwarped && self.states.len() == 1 {
-                    let infos = self.state().definitions();
-                    for info in infos {
-                        self.commit_info(info);
-                    }
-                }
                 self.states.pop();
             }
             _ => {}
@@ -707,13 +687,8 @@ impl<'a> Visitor<'a> for SlotsCollector<'a> {
     }
 }
 
-fn collect_slots<'a>(
-    alloc: &'a Allocator,
-    root: ArenaNode<'a>,
-    identify: bool,
-    unwarped: bool,
-) -> Vec<Info<'a>> {
-    SlotsCollector::run(alloc, root, identify, unwarped)
+fn collect_slots<'a>(alloc: &'a Allocator, root: ArenaNode<'a>, identify: bool) -> Vec<Info<'a>> {
+    SlotsCollector::run(alloc, root, identify)
 }
 
 /// Orders the slots by where they were written, so that a value is inlined into
@@ -775,7 +750,6 @@ impl<'a> RefsProcessData<'a> {
 
 fn eliminate_collected<'a>(
     alloc: &'a Allocator,
-    root: ArenaNode<'a>,
     slots: Vec<Info<'a>>,
     options: Options,
     invalidated: &mut Invalidated<'a>,
@@ -790,7 +764,7 @@ fn eliminate_collected<'a>(
     )?;
 
     eliminate_simple_cases(alloc, &data.simple, invalidated)?;
-    recheck_unsafe_cases(alloc, root, &data.unsafe_slots, options, invalidated)?;
+    recheck_unsafe_cases(alloc, &data.unsafe_slots, options, invalidated)?;
     eliminate_into_table_constructors(alloc, &data.tables, invalidated)?;
     eliminate_mass_assignments(&data.massive, invalidated);
     eliminate_iterators(alloc, &data.iterators, invalidated)?;
@@ -1287,7 +1261,6 @@ fn eliminate_iterators<'a>(
 /// surrounding registers have been inlined.
 fn recheck_unsafe_cases<'a>(
     alloc: &'a Allocator,
-    root: ArenaNode<'a>,
     unsafe_slots: &[Info<'a>],
     options: Options,
     invalidated: &mut Invalidated<'a>,
@@ -1301,9 +1274,6 @@ fn recheck_unsafe_cases<'a>(
     for info in unsafe_slots {
         let borrowed = info.borrow();
         slots.push((borrowed.slot, borrowed.slot_id));
-        if options.unwarped {
-            continue;
-        }
         for reference in borrowed.references.iter().skip(1) {
             if let Some(block) = reference
                 .path
@@ -1318,18 +1288,18 @@ fn recheck_unsafe_cases<'a>(
         }
     }
 
-    if blocks.is_empty() && !options.unwarped {
+    if blocks.is_empty() {
         return Ok(());
     }
 
     let mut callback = |node: ArenaNode<'a>| {
-        if !options.unwarped && !node.is_block() {
+        if !node.is_block() {
             return;
         }
 
         cleanup_invalid_nodes(node, invalidated);
 
-        let mut new_slots = collect_slots(alloc, node, false, options.unwarped);
+        let mut new_slots = collect_slots(alloc, node, false);
         if options.safe_mode {
             new_slots.retain(|info| {
                 let borrowed = info.borrow();
@@ -1352,12 +1322,8 @@ fn recheck_unsafe_cases<'a>(
         }
     };
 
-    if options.unwarped {
-        simplify_ast(root, &mut callback);
-    } else {
-        for block in blocks {
-            simplify_ast(block, &mut callback);
-        }
+    for block in blocks {
+        simplify_ast(block, &mut callback);
     }
 
     Ok(())

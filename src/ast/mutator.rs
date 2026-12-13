@@ -185,9 +185,9 @@ fn fill_constructor<'a>(
 struct LoopWarpSwapper<'a> {
     /// `(body, way_out)` of every loop seen so far in this function.
     loops: Vec<(ArenaNode<'a>, Option<ArenaNode<'a>>)>,
-    /// Blocks that hold an `UCLO` return, remembered so that they can be
-    /// turned into a `break` once all the loops are known.
-    jumps: Vec<(Vec<ArenaNode<'a>>, usize)>,
+    /// `(statements, block)` holding an `UCLO` return, remembered so that it
+    /// can be turned into a `break` once all the loops are known.
+    jumps: Vec<(ArenaNode<'a>, ArenaNode<'a>)>,
 }
 
 struct PrePassVisitor<'a> {
@@ -528,10 +528,7 @@ impl<'a> PrePassVisitor<'a> {
 
     /// Remembers a `return` that only closes an upvalue, so that it can be
     /// turned into a `break` once the surrounding loops are known.
-    fn note_uclo_return(&mut self, blocks: &[ArenaNode<'a>], index: usize) {
-        let Some(block) = blocks.get(index).copied() else {
-            return;
-        };
+    fn note_uclo_return(&mut self, statements: ArenaNode<'a>, block: ArenaNode<'a>) {
         let Some(warp) = block.block_warp() else {
             return;
         };
@@ -550,7 +547,7 @@ impl<'a> PrePassVisitor<'a> {
             return;
         }
 
-        self.state().jumps.push((blocks.to_vec(), index));
+        self.state().jumps.push((statements, block));
     }
 
     /// Walks the blocks of one statement list, fixing up the warps between
@@ -577,11 +574,10 @@ impl<'a> PrePassVisitor<'a> {
 
             let iterator = warp.is_iterator_warp();
             if iterator || warp.is_numeric_loop_warp() {
+                let loop_targets = warp.and_then(|w| w.loop_targets());
                 self.swap_loop_warp(&mut blocks, index, iterator);
 
-                if let Some(warp) = block.block_warp()
-                    && let Some((body, way_out)) = warp.loop_targets()
-                {
+                if let Some((body, way_out)) = loop_targets {
                     self.state().loops.push((body, way_out));
                 }
                 index += 1;
@@ -596,7 +592,7 @@ impl<'a> PrePassVisitor<'a> {
             if warp.is_unconditional_warp_and(|inner| inner.is_uclo_jump())
                 && index + 1 < blocks.len()
             {
-                self.note_uclo_return(&blocks, index);
+                self.note_uclo_return(node, block);
             }
 
             if let Some((true_target, false_target, slot)) = warp.conditional_targets() {
@@ -627,8 +623,9 @@ impl<'a> PrePassVisitor<'a> {
     fn finish_function(&mut self) {
         let state = self.states.pop().expect("a function is always entered");
 
-        for (blocks, index) in state.jumps {
-            let Some(block) = blocks.get(index).copied() else {
+        for (statements, block) in state.jumps {
+            let blocks = statements.list_contents();
+            let Some(index) = blocks.iter().position(|item| *item == block) else {
                 continue;
             };
             let Some(warp) = block.block_warp() else {
@@ -693,5 +690,98 @@ impl<'a> Visitor<'a> for PrePassVisitor<'a> {
         if node.is_function_definition() {
             self.finish_function();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oxc_allocator::ArenaVec;
+
+    use super::*;
+    use crate::bytecode::DebugInfo;
+
+    #[test]
+    fn uclo_jump_to_loop_exit_becomes_break() {
+        let arena = Allocator::default();
+        let alloc = &arena;
+
+        let loop_start = ArenaNode::new_block(alloc, Block::new(alloc, 0, 1, 1));
+        let body = ArenaNode::new_block(alloc, Block::new(alloc, 1, 2, 2));
+        let inner = ArenaNode::new_block(alloc, Block::new(alloc, 2, 3, 3));
+        let loop_end = ArenaNode::new_block(alloc, Block::new(alloc, 3, 4, 4));
+        let way_out = ArenaNode::new_block(alloc, Block::new(alloc, 4, 5, 5));
+
+        let ret = ArenaNode::new_return(
+            alloc,
+            Return {
+                returns: ArenaNode::new_expressions(alloc, []),
+                meta: Meta::new(5, 0),
+            },
+        );
+        way_out.borrow_mut().block_push(ret);
+        way_out.borrow_mut().block_set_warp(ArenaNode::new_end_warp(
+            alloc,
+            EndWarp {
+                target: None,
+                meta: Meta::default(),
+            },
+        ));
+
+        let iter_warp = ArenaNode::new_iterator_warp(
+            alloc,
+            IteratorWarp {
+                variables: ArenaNode::new_variables(alloc, []),
+                controls: ArenaNode::new_expressions(alloc, []),
+                body: Some(body),
+                way_out: Some(way_out),
+                meta: Meta::default(),
+            },
+        );
+        loop_end.borrow_mut().block_set_warp(iter_warp);
+
+        let uclo_jump = ArenaNode::new_unconditional_warp(
+            alloc,
+            UnconditionalWarp {
+                kind: UnconditionalWarpKind::Jump,
+                target: Some(way_out),
+                uclo_base: Some(0),
+                meta: Meta::default(),
+            },
+        );
+        inner.borrow_mut().block_set_warp(uclo_jump);
+
+        body.borrow_mut().block_set_flow_to(alloc, inner);
+
+        let start_jump = ArenaNode::new_unconditional_warp(
+            alloc,
+            UnconditionalWarp {
+                kind: UnconditionalWarpKind::Jump,
+                target: Some(loop_end),
+                uclo_base: None,
+                meta: Meta::default(),
+            },
+        );
+        loop_start.borrow_mut().block_set_warp(start_jump);
+
+        let statements =
+            ArenaNode::new_statements(alloc, [loop_start, body, inner, loop_end, way_out]);
+        let root = ArenaNode::new_function_definition(
+            alloc,
+            FunctionDefinition {
+                arguments: ArenaNode::new_identifiers(alloc, []),
+                statements,
+                upvalues: ArenaVec::new_in(&alloc),
+                debug: alloc.alloc(DebugInfo::new_in(alloc)),
+                instruction_count: 6,
+                meta: Meta::default(),
+            },
+        );
+
+        pre_pass(alloc, root);
+
+        assert_eq!(inner.block_contents().len(), 1);
+        assert!(inner.block_contents()[0].is_break());
+        assert_eq!(way_out.block_contents().len(), 1);
+        assert!(way_out.block_contents()[0].is_return());
     }
 }
