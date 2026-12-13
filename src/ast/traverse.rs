@@ -676,6 +676,11 @@ impl<'a> Node<'a> {
 
     /// Points a block node at a warp.
     pub fn block_set_warp(&mut self, warp: ArenaNode<'a>) {
+        debug_assert!(
+            matches!(self, Node::Block(_)),
+            "expected a block node, got {}",
+            self.kind()
+        );
         if let Node::Block(inner) = self {
             inner.warp = Some(warp);
         }
@@ -720,19 +725,81 @@ impl<'a> Node<'a> {
         self.block_set_warp(end);
     }
 
-    /// Replaces the contents of a block node.
-    ///
-    /// This is an inherent method rather than an extension method because it
-    /// writes: a value that merely holds a node hands it back behind a shared
-    /// borrow, so a caller that wants to change one has to borrow it mutably
-    /// first. A node that is not a block is left alone.
-    pub fn block_set_contents(
-        &mut self,
-        alloc: &'a Allocator,
-        contents: impl IntoIterator<Item = ArenaNode<'a>>,
-    ) {
+    /// Replaces the contents of a block node in place.
+    pub fn block_set_contents(&mut self, contents: impl IntoIterator<Item = ArenaNode<'a>>) {
+        debug_assert!(
+            matches!(self, Node::Block(_)),
+            "expected a block node, got {}",
+            self.kind()
+        );
         if let Some(items) = self.block_mut() {
-            *items = ArenaVec::from_iter_in(contents, &alloc);
+            items.clear();
+            items.extend(contents);
+        }
+    }
+
+    /// Appends a statement to a block node.
+    pub fn block_push(&mut self, statement: ArenaNode<'a>) {
+        debug_assert!(
+            matches!(self, Node::Block(_)),
+            "expected a block node, got {}",
+            self.kind()
+        );
+        if let Some(items) = self.block_mut() {
+            items.push(statement);
+        }
+    }
+
+    /// Removes and returns the last statement of a block node.
+    pub fn block_pop(&mut self) -> Option<ArenaNode<'a>> {
+        debug_assert!(
+            matches!(self, Node::Block(_)),
+            "expected a block node, got {}",
+            self.kind()
+        );
+        self.block_mut()?.pop()
+    }
+
+    /// Removes and returns the statement at `index` of a block node.
+    pub fn block_remove(&mut self, index: usize) -> ArenaNode<'a> {
+        self.block_mut()
+            .expect("expected a block node")
+            .remove(index)
+    }
+
+    /// Retains only the statements in a block node matching `predicate`.
+    pub fn block_retain(&mut self, mut predicate: impl FnMut(&ArenaNode<'a>) -> bool) {
+        debug_assert!(
+            matches!(self, Node::Block(_)),
+            "expected a block node, got {}",
+            self.kind()
+        );
+        if let Some(items) = self.block_mut() {
+            items.retain(|item| predicate(item));
+        }
+    }
+
+    /// Appends statements to a block node.
+    pub fn block_extend(&mut self, contents: impl IntoIterator<Item = ArenaNode<'a>>) {
+        debug_assert!(
+            matches!(self, Node::Block(_)),
+            "expected a block node, got {}",
+            self.kind()
+        );
+        if let Some(items) = self.block_mut() {
+            items.extend(contents);
+        }
+    }
+
+    /// Clears all statements from a block node without reallocating its backing storage.
+    pub fn block_clear(&mut self) {
+        debug_assert!(
+            matches!(self, Node::Block(_)),
+            "expected a block node, got {}",
+            self.kind()
+        );
+        if let Some(items) = self.block_mut() {
+            items.clear();
         }
     }
 }
@@ -901,29 +968,91 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// Replaces the contents of a list node.
-    ///
-    /// This is an inherent method rather than an extension method because it
-    /// writes: a value that merely holds a node hands it back behind a shared
-    /// borrow, so a caller that wants to change one has to borrow it mutably
-    /// first. A node that is not a list is left alone.
-    pub fn list_set_contents(
-        &mut self,
-        alloc: &'a Allocator,
-        contents: impl IntoIterator<Item = ArenaNode<'a>>,
-    ) {
+    /// Replaces the contents of a list node in place.
+    pub fn list_set_contents(&mut self, contents: impl IntoIterator<Item = ArenaNode<'a>>) {
+        debug_assert!(
+            self.list().is_some(),
+            "expected a list node, got {}",
+            self.kind()
+        );
         if let Some(items) = self.list_mut() {
-            *items = ArenaVec::from_iter_in(contents, &alloc);
+            items.clear();
+            items.extend(contents);
         }
     }
 
     /// Appends to a list node.
-    ///
-    /// The list already knows the arena it was allocated in, so no allocator is
-    /// needed here.
     pub fn list_push(&mut self, child: ArenaNode<'a>) {
+        debug_assert!(
+            self.list().is_some(),
+            "expected a list node, got {}",
+            self.kind()
+        );
         if let Some(items) = self.list_mut() {
             items.push(child);
+        }
+    }
+
+    /// Retains only the items in a list node matching `predicate`.
+    pub fn list_retain(&mut self, mut predicate: impl FnMut(&mut ArenaNode<'a>) -> bool) {
+        debug_assert!(
+            self.list().is_some(),
+            "expected a list node, got {}",
+            self.kind()
+        );
+        if let Some(items) = self.list_mut() {
+            items.retain_mut(|item| predicate(item));
+        }
+    }
+
+    /// Removes and returns the last item of a list node.
+    pub fn list_pop(&mut self) -> Option<ArenaNode<'a>> {
+        debug_assert!(
+            self.list().is_some(),
+            "expected a list node, got {}",
+            self.kind()
+        );
+        self.list_mut()?.pop()
+    }
+
+    /// Inserts `child` at `index` in a list node.
+    pub fn list_insert(&mut self, index: usize, child: ArenaNode<'a>) {
+        debug_assert!(
+            self.list().is_some(),
+            "expected a list node, got {}",
+            self.kind()
+        );
+        if let Some(items) = self.list_mut() {
+            items.insert(index, child);
+        }
+    }
+
+    /// Removes and returns the item at `index` of a list node.
+    pub fn list_remove(&mut self, index: usize) -> ArenaNode<'a> {
+        self.list_mut().expect("expected a list node").remove(index)
+    }
+
+    /// Appends items to a list node.
+    pub fn list_extend(&mut self, contents: impl IntoIterator<Item = ArenaNode<'a>>) {
+        debug_assert!(
+            self.list().is_some(),
+            "expected a list node, got {}",
+            self.kind()
+        );
+        if let Some(items) = self.list_mut() {
+            items.extend(contents);
+        }
+    }
+
+    /// Clears all items from a list node without reallocating its backing storage.
+    pub fn list_clear(&mut self) {
+        debug_assert!(
+            self.list().is_some(),
+            "expected a list node, got {}",
+            self.kind()
+        );
+        if let Some(items) = self.list_mut() {
+            items.clear();
         }
     }
 }

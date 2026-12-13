@@ -119,37 +119,33 @@ pub fn unwarp<'a>(
     let state = RecoveryState::new(recovery);
 
     recoverable(&state, &mut abandoned, || {
-        run_step(alloc, function, |blocks| fix_loops(alloc, blocks, false))
+        run_step(function, |blocks| fix_loops(alloc, blocks, false))
     })?;
     recoverable(&state, &mut abandoned, || {
-        run_step(alloc, function, |blocks| fix_loops(alloc, blocks, true))
+        run_step(function, |blocks| fix_loops(alloc, blocks, true))
     })?;
 
     // Under some conditions unwarping expressions makes new assignments become
     // expressions themselves; running it twice saves the bookkeeping that would
     // otherwise be needed to notice.
     recoverable(&state, &mut abandoned, || {
-        run_step(alloc, function, |blocks| {
-            unwarp_expressions(alloc, blocks, &state)
-        })
+        run_step(function, |blocks| unwarp_expressions(alloc, blocks, &state))
     })?;
     recoverable(&state, &mut abandoned, || {
-        run_step(alloc, function, |blocks| {
-            unwarp_expressions(alloc, blocks, &state)
-        })
+        run_step(function, |blocks| unwarp_expressions(alloc, blocks, &state))
     })?;
 
     recoverable(&state, &mut abandoned, || {
-        run_step(alloc, function, |blocks| unwarp_loops(alloc, blocks, false))
+        run_step(function, |blocks| unwarp_loops(alloc, blocks, false))
     })?;
     recoverable(&state, &mut abandoned, || {
-        run_step(alloc, function, |blocks| unwarp_loops(alloc, blocks, true))
+        run_step(function, |blocks| unwarp_loops(alloc, blocks, true))
     })?;
     recoverable(&state, &mut abandoned, || {
-        run_step(alloc, function, |blocks| unwarp_ifs(alloc, blocks, &state))
+        run_step(function, |blocks| unwarp_ifs(alloc, blocks, &state))
     })?;
     recoverable(&state, &mut abandoned, || {
-        run_step(alloc, function, |blocks| cleanup_ast(alloc, blocks))
+        run_step(function, |blocks| cleanup_ast(alloc, blocks))
     })?;
 
     // From here on the tree has to be sound for the output to be usable, so a
@@ -183,12 +179,7 @@ fn report_incomplete<'a>(alloc: &'a Allocator, function: ArenaNode<'a>) {
     let call = super::helpers::new_error_call(alloc, super::helpers::INCOMPLETE_MESSAGE);
 
     if let Node::FunctionDefinition(inner) = &mut *function.borrow_mut() {
-        let mut statements = inner.statements.list_contents();
-        statements.insert(0, call);
-        inner
-            .statements
-            .borrow_mut()
-            .list_set_contents(alloc, statements);
+        inner.statements.borrow_mut().list_insert(0, call);
     }
 }
 
@@ -232,14 +223,13 @@ pub fn unwarp_chunk<'a>(
 /// Applies a step to every statement list of a function and renumbers the
 /// blocks afterwards, which may have moved.
 fn run_step<'a>(
-    alloc: &'a Allocator,
     root: ArenaNode<'a>,
     step: impl Fn(Vec<ArenaNode<'a>>) -> Result<Vec<ArenaNode<'a>>>,
 ) -> Result<()> {
     for statements in root.own_statement_lists() {
         let contents = statements.list_contents();
         let result = step(contents)?;
-        statements.borrow_mut().list_set_contents(alloc, result);
+        statements.borrow_mut().list_set_contents(result);
     }
 
     for statements in root.own_statement_lists() {
@@ -496,9 +486,7 @@ pub fn cleanup_ast<'a>(
             ));
         }
 
-        let mut contents = source.block_contents();
-        contents.extend(block.block_contents());
-        source.borrow_mut().block_set_contents(alloc, contents);
+        source.borrow_mut().block_extend(block.block_contents());
         if let Some(warp) = block.block_warp() {
             source.borrow_mut().block_set_warp(warp);
         }
@@ -546,7 +534,7 @@ fn find_warps_to<'a>(blocks: &[ArenaNode<'a>], target: ArenaNode<'a>) -> Vec<Are
 }
 
 /// Concatenates the contents of every block along the fallthrough chain.
-pub fn glue_flows<'a>(alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> {
+pub fn glue_flows<'a>(_alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> {
     for statements in root.own_statement_lists() {
         let blocks = statements.list_contents();
         let Some(last) = blocks.last().copied() else {
@@ -592,12 +580,12 @@ pub fn glue_flows<'a>(alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> {
 
             let mut merged = block.block_contents();
             merged.extend(target.block_contents());
-            target.borrow_mut().block_set_contents(alloc, merged);
-            block.borrow_mut().block_set_contents(alloc, Vec::new());
+            target.borrow_mut().block_set_contents(merged);
+            block.borrow_mut().block_clear();
         }
 
         let contents = last.block_contents();
-        statements.borrow_mut().list_set_contents(alloc, contents);
+        statements.borrow_mut().list_set_contents(contents);
     }
 
     Ok(())
@@ -608,26 +596,28 @@ pub fn glue_flows<'a>(alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> {
 /// Only the statements of a function are looked at: a `return` at the end of an
 /// `if` body is what leaves the function early, and dropping it would change
 /// what the code does.
-pub fn trim_redundant_returns<'a>(alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> {
+pub fn trim_redundant_returns<'a>(_alloc: &'a Allocator, root: ArenaNode<'a>) -> Result<()> {
     for function in root.functions() {
         let statements = match &*function.borrow() {
             Node::FunctionDefinition(inner) => inner.statements,
             _ => continue,
         };
-        let contents = statements.list_contents();
-        if contents.len() < 2 {
+        let (has_multiple, last) = {
+            let borrowed = statements.borrow();
+            let contents = borrowed.list().map(|items| &items[..]).unwrap_or(&[]);
+            (contents.len() >= 2, contents.last().copied())
+        };
+        if !has_multiple {
             continue;
         }
 
-        let last = *contents.last().expect("checked above");
+        let last = last.expect("checked above");
         let is_empty_return = match &*last.borrow() {
             Node::Return(inner) => inner.returns.list_contents().is_empty(),
             _ => false,
         };
         if is_empty_return {
-            let mut contents = contents;
-            contents.pop();
-            statements.borrow_mut().list_set_contents(alloc, contents);
+            statements.borrow_mut().list_pop();
         }
     }
     Ok(())

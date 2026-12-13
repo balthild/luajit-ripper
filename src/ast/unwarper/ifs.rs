@@ -77,7 +77,7 @@ fn unwarp_if_region<'a>(
             {
                 if let Some(target) = start.block_warp().and_then(|warp| warp.warp_target()) {
                     start.borrow_mut().block_set_flow_to(alloc, target);
-                    start.borrow_mut().block_set_contents(alloc, []);
+                    start.borrow_mut().block_clear();
                 }
                 start_index += 1;
                 continue;
@@ -337,9 +337,7 @@ fn unwarp_if_statement<'a>(
         }
     }
 
-    let mut contents = start.block_contents();
-    contents.push(if_node);
-    start.borrow_mut().block_set_contents(alloc, contents);
+    start.borrow_mut().block_push(if_node);
     Ok(())
 }
 

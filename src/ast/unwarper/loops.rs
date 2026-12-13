@@ -92,7 +92,7 @@ pub fn fix_loops<'a>(
             built.node,
             body_start_index as u32,
         )?;
-        set_statements(alloc, built.node, &built.body);
+        set_statements(built.node, &built.body);
 
         if body_start_index == start_index {
             let mut new_blocks = blocks[..start_index + 1].to_vec();
@@ -425,7 +425,7 @@ fn handle_single_loop<'a>(
         built.node,
         start.block_index() + 1,
     )?;
-    set_statements(alloc, built.node, &built.body);
+    set_statements(built.node, &built.body);
 
     let mut new_blocks = blocks[..start_index + 1].to_vec();
     new_blocks.push(block);
@@ -541,14 +541,12 @@ fn unwarp_breaks<'a>(
             block
         };
 
-        let contents = block.block_contents();
-        let mut contents = if contents.len() == 1 && contents[0].is_no_op() {
-            Vec::new()
-        } else {
-            contents
-        };
-        contents.push(ArenaNode::new(alloc, Node::Break));
-        block.borrow_mut().block_set_contents(alloc, contents);
+        if is_placeholder {
+            block.borrow_mut().block_clear();
+        }
+        block
+            .borrow_mut()
+            .block_push(ArenaNode::new(alloc, Node::Break));
 
         if i + 1 == length {
             block.borrow_mut().block_set_end(alloc, false);
@@ -943,14 +941,12 @@ fn unwarp_loop<'a>(
         expression.remove(0);
 
         if let Some(last) = body.last().copied() {
-            let contents = last.block_contents();
-            let mut contents = if contents.len() == 1 && contents[0].is_no_op() {
-                Vec::new()
-            } else {
-                contents
-            };
-            contents.push(ArenaNode::new(alloc, Node::Break));
-            last.borrow_mut().block_set_contents(alloc, contents);
+            let is_placeholder = last.block_contents().len() == 1 && last.block_first().is_no_op();
+            if is_placeholder {
+                last.borrow_mut().block_clear();
+            }
+            last.borrow_mut()
+                .block_push(ArenaNode::new(alloc, Node::Break));
         }
     }
 
@@ -994,7 +990,7 @@ fn unwarp_loop<'a>(
             meta: Meta::default(),
         },
     );
-    start.borrow_mut().block_set_contents(alloc, Vec::new());
+    start.borrow_mut().block_clear();
 
     if body.len() > 1 {
         let second = body[1];
@@ -1166,7 +1162,7 @@ fn validate_block_list<'a>(blocks: &[ArenaNode<'a>]) -> Result<()> {
 // MARK: block list helpers
 
 /// The block list of a loop node.
-fn set_statements<'a>(alloc: &'a Allocator, loop_node: ArenaNode<'a>, body: &[ArenaNode<'a>]) {
+fn set_statements<'a>(loop_node: ArenaNode<'a>, body: &[ArenaNode<'a>]) {
     let statements = match &*loop_node.borrow() {
         Node::While(inner) => Some(inner.statements),
         Node::RepeatUntil(inner) => Some(inner.statements),
@@ -1178,7 +1174,7 @@ fn set_statements<'a>(alloc: &'a Allocator, loop_node: ArenaNode<'a>, body: &[Ar
     if let Some(statements) = statements {
         statements
             .borrow_mut()
-            .list_set_contents(alloc, body.iter().copied());
+            .list_set_contents(body.iter().copied());
     }
 }
 

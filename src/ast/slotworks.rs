@@ -77,14 +77,14 @@ pub fn eliminate_temporary<'a>(
 ) -> Result<()> {
     let invalidated = Invalidated::new_in(alloc);
 
-    eliminate_multres(alloc, root, &invalidated)?;
+    eliminate_multres(root, &invalidated)?;
 
     let mut slots = collect_slots(alloc, root, options.identify_slots, options.unwarped);
     sort_slots(&mut slots);
     eliminate_collected(alloc, root, slots, options, &invalidated)?;
 
     if !options.unwarped {
-        cleanup_invalid_nodes(alloc, root, &invalidated);
+        cleanup_invalid_nodes(root, &invalidated);
     }
 
     Ok(())
@@ -92,11 +92,11 @@ pub fn eliminate_temporary<'a>(
 
 /// Runs the simplifier over the tree, calling `callback` for the parts it changed.
 pub fn simplify_ast<'a>(
-    alloc: &'a Allocator,
+    _alloc: &'a Allocator,
     root: ArenaNode<'a>,
     callback: &mut dyn FnMut(ArenaNode<'a>),
 ) {
-    root.traverse(&mut SimplifyVisitor::new(alloc, callback));
+    root.traverse(&mut SimplifyVisitor::new(callback));
 }
 
 fn internal(message: &str) -> Error {
@@ -135,16 +135,11 @@ impl<'a> Invalidated<'a> {
 }
 
 /// Drops the statements the pass marked as deleted.
-fn cleanup_invalid_nodes<'a>(
-    alloc: &'a Allocator,
-    root: ArenaNode<'a>,
-    invalidated: &Invalidated<'a>,
-) {
-    root.traverse(&mut TreeCleanup { alloc, invalidated });
+fn cleanup_invalid_nodes<'a>(root: ArenaNode<'a>, invalidated: &Invalidated<'a>) {
+    root.traverse(&mut TreeCleanup { invalidated });
 }
 
 struct TreeCleanup<'a, 'b> {
-    alloc: &'a Allocator,
     invalidated: &'b Invalidated<'a>,
 }
 
@@ -154,11 +149,8 @@ impl<'a> Visitor<'a> for TreeCleanup<'a, '_> {
             return true;
         }
 
-        let contents = node.block_contents();
-        let kept = contents
-            .into_iter()
-            .filter(|statement| !self.invalidated.is_marked(*statement));
-        node.borrow_mut().block_set_contents(self.alloc, kept);
+        node.borrow_mut()
+            .block_retain(|statement| !self.invalidated.is_marked(*statement));
 
         true
     }
@@ -199,32 +191,29 @@ fn assignment_source<'a>(assignment: ArenaNode<'a>) -> Result<ArenaNode<'a>> {
 // MARK: replacement helpers
 
 fn replace_in_list<'a>(
-    alloc: &'a Allocator,
     list: ArenaNode<'a>,
     original: ArenaNode<'a>,
     replacement: ArenaNode<'a>,
 ) -> bool {
-    let contents = list.list_contents();
-    match contents.iter().position(|item| *item == original) {
-        Some(index) => {
-            let mut contents = contents;
-            contents[index] = replacement;
-            list.borrow_mut().list_set_contents(alloc, contents);
-            true
-        }
-        None => false,
+    let mut borrowed = list.borrow_mut();
+    if let Some(items) = borrowed.list_mut()
+        && let Some(slot) = items.iter_mut().find(|item| **item == original)
+    {
+        *slot = replacement;
+        true
+    } else {
+        false
     }
 }
 
 /// Replaces `original` with `replacement` where the reference points.
 fn replace_node<'a>(
-    alloc: &'a Allocator,
     holder: ArenaNode<'a>,
     original: ArenaNode<'a>,
     replacement: ArenaNode<'a>,
 ) -> bool {
     if holder.is_slot_list() {
-        return replace_in_list(alloc, holder, original, replacement);
+        return replace_in_list(holder, original, replacement);
     }
     holder.borrow_mut().replace_child(original, replacement)
 }
@@ -805,7 +794,7 @@ fn eliminate_collected<'a>(
     eliminate_simple_cases(alloc, &data.simple, invalidated)?;
     recheck_unsafe_cases(alloc, root, &data.unsafe_slots, options, invalidated)?;
     eliminate_into_table_constructors(alloc, &data.tables, invalidated)?;
-    eliminate_mass_assignments(alloc, &data.massive, invalidated);
+    eliminate_mass_assignments(&data.massive, invalidated);
     eliminate_iterators(alloc, &data.iterators, invalidated)?;
 
     Ok(())
@@ -1119,11 +1108,7 @@ fn eliminate_simple_cases<'a>(
                     _ => None,
                 };
                 if !key_is_name && let Some(table) = table {
-                    let mut arguments = call.arguments.list_contents();
-                    arguments.insert(0, table);
-                    call.arguments
-                        .borrow_mut()
-                        .list_set_contents(alloc, arguments);
+                    call.arguments.borrow_mut().list_insert(0, table);
                     call.is_method = false;
                 }
             }
@@ -1131,7 +1116,7 @@ fn eliminate_simple_cases<'a>(
 
         invalidated.mark(assignment);
 
-        if !replace_node(alloc, holder, destination, source) {
+        if !replace_node(holder, destination, source) {
             return Err(internal("a register reference could not be replaced"));
         }
     }
@@ -1192,7 +1177,6 @@ fn eliminate_into_table_constructors<'a>(
 
 /// Moves the results of a call or vararg back into a multiple assignment.
 fn eliminate_mass_assignments<'a>(
-    alloc: &'a Allocator,
     massive: &[(ArenaNode<'a>, Info<'a>, ArenaNode<'a>, ArenaNode<'a>)],
     invalidated: &Invalidated<'a>,
 ) {
@@ -1209,7 +1193,7 @@ fn eliminate_mass_assignments<'a>(
             _ => continue,
         };
 
-        if replace_in_list(alloc, destinations, *identifier, *destination) {
+        if replace_in_list(destinations, *identifier, *destination) {
             invalidated.mark(*base_assignment);
         }
     }
@@ -1330,7 +1314,7 @@ fn recheck_unsafe_cases<'a>(
             return;
         }
 
-        cleanup_invalid_nodes(alloc, node, &invalidated);
+        cleanup_invalid_nodes(node, &invalidated);
 
         let mut new_slots = collect_slots(alloc, node, false, options.unwarped);
         if options.safe_mode {
@@ -1374,16 +1358,14 @@ fn recheck_unsafe_cases<'a>(
 /// the slot handling drop that argument and inline a register that would
 /// otherwise have too many references.
 struct SimplifyVisitor<'a, 'c> {
-    alloc: &'a Allocator,
     callback: &'c mut dyn FnMut(ArenaNode<'a>),
     dirty: bool,
     root: Option<ArenaNode<'a>>,
 }
 
 impl<'a, 'c> SimplifyVisitor<'a, 'c> {
-    fn new(alloc: &'a Allocator, callback: &'c mut dyn FnMut(ArenaNode<'a>)) -> Self {
+    fn new(callback: &'c mut dyn FnMut(ArenaNode<'a>)) -> Self {
         SimplifyVisitor {
-            alloc,
             callback,
             dirty: false,
             root: None,
@@ -1406,7 +1388,7 @@ impl<'a, 'c> SimplifyVisitor<'a, 'c> {
             return;
         }
 
-        let mut argument_contents = arguments.list_contents();
+        let argument_contents = arguments.list_contents();
         let Some(first) = argument_contents.first().copied() else {
             return;
         };
@@ -1435,10 +1417,7 @@ impl<'a, 'c> SimplifyVisitor<'a, 'c> {
             return;
         }
 
-        argument_contents.remove(0);
-        arguments
-            .borrow_mut()
-            .list_set_contents(self.alloc, argument_contents);
+        arguments.borrow_mut().list_remove(0);
         if let Node::FunctionCall(inner) = &mut *node.borrow_mut() {
             inner.is_method = true;
         }
@@ -1486,7 +1465,6 @@ impl<'a> Visitor<'a> for SimplifyVisitor<'a, '_> {
 /// every place that reads them, with the call itself in a temporary assignment.
 /// The marker is what this rewrites.
 struct MultresEliminator<'a, 'c> {
-    alloc: &'a Allocator,
     last_value: Option<ArenaNode<'a>>,
     invalidated: &'c Invalidated<'a>,
     failure: Option<Error>,
@@ -1507,7 +1485,7 @@ impl<'a> Visitor<'a> for MultresEliminator<'a, '_> {
             && let Some(index) = mul_res_index(list)
         {
             match self.last_value.take() {
-                Some(value) => replace_at(self.alloc, list, index, value),
+                Some(value) => replace_at(list, index, value),
                 None => self.failure = Some(internal("a multiple result without a call")),
             }
         }
@@ -1555,7 +1533,7 @@ impl<'a> Visitor<'a> for MultresEliminator<'a, '_> {
         };
 
         match self.last_value.take() {
-            Some(value) => replace_at(self.alloc, expressions, index, value),
+            Some(value) => replace_at(expressions, index, value),
             None => self.failure = Some(internal("a multiple result without a call")),
         }
     }
@@ -1569,20 +1547,15 @@ fn mul_res_index<'a>(list: ArenaNode<'a>) -> Option<usize> {
 }
 
 /// Puts `value` at `index` of a list.
-fn replace_at<'a>(alloc: &'a Allocator, list: ArenaNode<'a>, index: usize, value: ArenaNode<'a>) {
-    let mut contents = list.list_contents();
-    contents[index] = value;
-    list.borrow_mut().list_set_contents(alloc, contents);
+fn replace_at<'a>(list: ArenaNode<'a>, index: usize, value: ArenaNode<'a>) {
+    if let Some(items) = list.borrow_mut().list_mut() {
+        items[index] = value;
+    }
 }
 
 /// Rewrites `MULTRES` back into the call it stands for.
-fn eliminate_multres<'a>(
-    alloc: &'a Allocator,
-    root: ArenaNode<'a>,
-    invalidated: &Invalidated<'a>,
-) -> Result<()> {
+fn eliminate_multres<'a>(root: ArenaNode<'a>, invalidated: &Invalidated<'a>) -> Result<()> {
     let mut visitor = MultresEliminator {
-        alloc,
         last_value: None,
         invalidated,
         failure: None,
@@ -1593,6 +1566,6 @@ fn eliminate_multres<'a>(
         return Err(error);
     }
 
-    cleanup_invalid_nodes(alloc, root, invalidated);
+    cleanup_invalid_nodes(root, invalidated);
     Ok(())
 }

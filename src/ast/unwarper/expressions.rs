@@ -780,9 +780,7 @@ fn unwarp_expressions_pack<'a>(
             };
             let keep = special_case_is_equivalent(last, expression);
             if !keep {
-                let mut contents = contents;
-                contents.pop();
-                start.borrow_mut().block_set_contents(alloc, contents);
+                start.borrow_mut().block_pop();
                 continue;
             }
         }
@@ -821,7 +819,7 @@ fn unwarp_expressions_pack<'a>(
             for b in &blocks[start_index + 1..end_index] {
                 contents.extend(b.block_contents());
             }
-            temporary.borrow_mut().block_set_contents(alloc, contents);
+            temporary.borrow_mut().block_set_contents(contents);
 
             slotworks::eliminate_temporary(
                 alloc,
@@ -857,8 +855,8 @@ fn unwarp_expressions_pack<'a>(
             // Nothing but the start reaches the end, so the two can be merged.
             let mut contents = start.block_contents();
             contents.extend(end.block_contents());
-            end.borrow_mut().block_set_contents(alloc, contents);
-            start.borrow_mut().block_set_contents(alloc, Vec::new());
+            end.borrow_mut().block_set_contents(contents);
+            start.borrow_mut().block_clear();
 
             blocks.remove(start_index);
             replace_targets(alloc, blocks, start, end, false);
@@ -969,9 +967,7 @@ fn unwarp_logical_expression<'a>(
         },
     );
 
-    let mut contents = start.block_contents();
-    contents.push(assignment);
-    start.borrow_mut().block_set_contents(alloc, contents);
+    start.borrow_mut().block_push(assignment);
     Ok(())
 }
 
@@ -1462,13 +1458,8 @@ impl<'a> ArenaNode<'a> {
 }
 
 /// Takes the value out of a block that only holds it to pass it on.
-fn take_last_assignment_source<'a>(
-    alloc: &'a Allocator,
-    block: ArenaNode<'a>,
-) -> Option<ArenaNode<'a>> {
-    let mut contents = block.block_contents();
-    let last = contents.pop()?;
-    block.borrow_mut().block_set_contents(alloc, contents);
+fn take_last_assignment_source<'a>(block: ArenaNode<'a>) -> Option<ArenaNode<'a>> {
+    let last = block.borrow_mut().block_pop()?;
 
     match &*last.borrow() {
         Node::Assignment(inner) => inner.expressions.list_first(),
@@ -1494,7 +1485,7 @@ fn compile_subexpression<'a>(
 
     if subexpression.len() == 1 {
         if warp.is_unconditional_warp() {
-            return take_last_assignment_source(alloc, block)
+            return take_last_assignment_source(block)
                 .ok_or_else(|| internal("a block without a value in an expression"));
         }
 

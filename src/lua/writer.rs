@@ -315,17 +315,16 @@ impl<'a, 'c> Writer<'a, 'c> {
         self.end_line();
 
         // A function ends with an implicit `return`; it is not written out.
-        let contents = statements.list_contents();
-        let ends_with_empty_return = contents.len() > 1
-            && contents
-                .last()
-                .is_return_and(|inner| inner.returns.list_contents().is_empty());
+        let ends_with_empty_return = {
+            let borrowed = statements.borrow();
+            let contents = borrowed.list().map(|items| &items[..]).unwrap_or(&[]);
+            contents.len() > 1
+                && contents
+                    .last()
+                    .is_return_and(|inner| inner.returns.list_contents().is_empty())
+        };
         if ends_with_empty_return {
-            let mut contents = contents;
-            contents.pop();
-            statements
-                .borrow_mut()
-                .list_set_contents(self.alloc, contents);
+            statements.borrow_mut().list_pop();
         }
 
         self.visit_node(statements);

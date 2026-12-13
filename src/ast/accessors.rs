@@ -23,31 +23,40 @@ impl<'a> Node<'a> {
     }
 
     /// Records the id of the assignment an identifier came from.
-    ///
-    /// A node that is not an identifier is left alone.
     pub fn identifier_set_id(&mut self, id: u32) {
+        debug_assert!(
+            matches!(self, Node::Identifier(_)),
+            "expected an identifier node, got {}",
+            self.kind()
+        );
         if let Node::Identifier(identifier) = self {
             identifier.id = Some(id);
         }
     }
 
     /// Replaces the ids an identifier may refer to.
-    ///
-    /// A node that is not an identifier is left alone.
     pub fn identifier_set_possible_ids(
         &mut self,
         alloc: &'a Allocator,
         ids: impl IntoIterator<Item = u32>,
     ) {
+        debug_assert!(
+            matches!(self, Node::Identifier(_)),
+            "expected an identifier node, got {}",
+            self.kind()
+        );
         if let Node::Identifier(identifier) = self {
             identifier.possible_ids = ArenaVec::from_iter_in(ids, &alloc);
         }
     }
 
     /// Drops one of the ids an identifier may refer to.
-    ///
-    /// A node that is not an identifier is left alone.
     pub fn identifier_forget_possible_id(&mut self, id: u32) {
+        debug_assert!(
+            matches!(self, Node::Identifier(_)),
+            "expected an identifier node, got {}",
+            self.kind()
+        );
         if let Node::Identifier(identifier) = self {
             identifier.possible_ids.retain(|candidate| *candidate != id);
         }
@@ -94,12 +103,7 @@ impl<'a> Node<'a> {
     ///
     /// The kind of warp decides which of its targets is rewritten, so this is
     /// the one place that knows a conditional branch is stored by its false
-    /// branch. A node that is not a warp is left alone.
-    ///
-    /// This is an inherent method rather than an extension method because it
-    /// writes: a value that merely holds a node hands it back behind a shared
-    /// borrow, so a caller that wants to change one has to borrow it mutably
-    /// first.
+    /// branch.
     pub fn set_target(&mut self, target: Option<ArenaNode<'a>>) {
         match self {
             Node::ConditionalWarp(inner) => inner.false_target = target,
@@ -107,7 +111,7 @@ impl<'a> Node<'a> {
             Node::EndWarp(inner) => inner.target = target,
             Node::IteratorWarp(inner) => inner.way_out = target,
             Node::NumericLoopWarp(inner) => inner.way_out = target,
-            _ => {}
+            other => debug_assert!(false, "expected a warp node, got {}", other.kind()),
         }
     }
 }
@@ -745,10 +749,9 @@ mod tests {
         jump.borrow_mut().set_target(Some(target));
         assert_eq!(jump.warp_target(), Some(target));
 
-        // A node that is not a warp has no target and quietly ignores one.
+        // A node that is not a warp has no target.
         let primitive = ArenaNode::new_primitive(alloc, PrimitiveKind::True);
         assert!(primitive.warp_target().is_none());
-        primitive.borrow_mut().set_target(Some(target));
     }
 
     #[test]

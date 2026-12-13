@@ -143,7 +143,8 @@ pub fn insert_table_record<'a>(
     };
 
     if let Some(position) = index {
-        let mut array_contents = array.list_contents();
+        let mut array_ref = array.borrow_mut();
+        let array_contents = array_ref.list_mut().expect("table array must be a list");
 
         // `t = {nil, x}` uses an explicit nil for the hole at index one.
         if position == 1 && array_contents.is_empty() {
@@ -157,9 +158,7 @@ pub fn insert_table_record<'a>(
             ));
         }
 
-        if position > array_contents.len() {
-            array.borrow_mut().list_set_contents(alloc, array_contents);
-        } else {
+        if position <= array_contents.len() {
             let record = ArenaNode::new_array_record(
                 alloc,
                 ArrayRecord {
@@ -170,12 +169,10 @@ pub fn insert_table_record<'a>(
 
             if array_contents.is_empty() || position == array_contents.len() {
                 array_contents.push(record);
-                array.borrow_mut().list_set_contents(alloc, array_contents);
                 return true;
             }
             if replace {
                 array_contents[position] = record;
-                array.borrow_mut().list_set_contents(alloc, array_contents);
                 return true;
             }
 
@@ -187,12 +184,10 @@ pub fn insert_table_record<'a>(
                 _ => current,
             };
             if !current_value.is_primitive_nil() {
-                array.borrow_mut().list_set_contents(alloc, array_contents);
                 return false;
             }
 
             array_contents[position] = record;
-            array.borrow_mut().list_set_contents(alloc, array_contents);
             return true;
         }
     }
@@ -208,12 +203,12 @@ pub fn insert_table_record<'a>(
         },
     );
 
-    let mut records_contents = records.list_contents();
+    let mut records_ref = records.borrow_mut();
+    let records_contents = records_ref
+        .list_mut()
+        .expect("table records must be a list");
     if records_contents.is_empty() {
         records_contents.push(record);
-        records
-            .borrow_mut()
-            .list_set_contents(alloc, records_contents);
         return true;
     }
 
@@ -224,9 +219,6 @@ pub fn insert_table_record<'a>(
     } else {
         records_contents.push(record);
     }
-    records
-        .borrow_mut()
-        .list_set_contents(alloc, records_contents);
 
     true
 }

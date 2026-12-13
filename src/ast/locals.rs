@@ -375,11 +375,12 @@ impl<'a> LocalDefinitionsMarker<'a> {
         // path points at.
         for index in (1..self.path.len()).rev() {
             let holder = self.path[index];
-            let contents = holder.list_contents();
-            if let Some(position) = contents.iter().position(|item| *item == statement) {
-                let mut contents = contents;
-                contents.insert(position + 1, new_statement);
-                holder.borrow_mut().list_set_contents(self.alloc, contents);
+            let position = holder
+                .borrow()
+                .list()
+                .and_then(|items| items.iter().position(|item| *item == statement));
+            if let Some(position) = position {
+                holder.borrow_mut().list_insert(position + 1, new_statement);
                 return;
             }
         }

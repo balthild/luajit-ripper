@@ -128,7 +128,7 @@ fn fill_constructors<'a>(alloc: &'a Allocator, statements: ArenaNode<'a>) {
         index += fill_constructor(alloc, destination, source, &contents[index..]);
     }
 
-    statements.borrow_mut().list_set_contents(alloc, patched);
+    statements.borrow_mut().list_set_contents(patched);
 }
 
 /// Folds the following field assignments into `constructor`.
@@ -455,9 +455,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
         if let Node::Block(inner) = &mut *target.borrow_mut() {
             inner.last_address += 1;
         }
-        let mut contents = target.block_contents();
-        contents.remove(0);
-        target.borrow_mut().block_set_contents(self.alloc, contents);
+        target.borrow_mut().block_remove(0);
     }
 
     // MARK: materialised conditions
@@ -620,7 +618,7 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
             index += 1;
         }
 
-        node.borrow_mut().list_set_contents(self.alloc, fixed);
+        node.borrow_mut().list_set_contents(fixed);
     }
 
     /// Finishes the `UCLO` returns of a function once all its loops are known.
@@ -657,16 +655,12 @@ impl<'a> SimpleLoopWarpSwapper<'a> {
                     continue;
                 }
                 let statement = contents[0];
-                target
-                    .borrow_mut()
-                    .block_set_contents(self.alloc, Vec::new());
+                target.borrow_mut().block_clear();
                 statement
             };
 
             let address = block.block_range().map(|(_, last)| last);
-            let mut contents = block.block_contents();
-            contents.push(statement);
-            block.borrow_mut().block_set_contents(self.alloc, contents);
+            block.borrow_mut().block_push(statement);
             statement
                 .borrow_mut()
                 .set_meta(Meta::new(address.unwrap_or(0), 0));

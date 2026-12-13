@@ -233,9 +233,6 @@ fn mark_function_failed<'a>(alloc: &'a Allocator, function: ArenaNode<'a>) {
     function.mark_failure();
 
     if let Node::FunctionDefinition(inner) = &mut *function.borrow_mut() {
-        inner
-            .statements
-            .borrow_mut()
-            .list_set_contents(alloc, [call]);
+        inner.statements.borrow_mut().list_set_contents([call]);
     }
 }
